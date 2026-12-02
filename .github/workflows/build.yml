@@ -1,0 +1,212 @@
+name: Build
+
+# Builds the Nember KAWPOW miner with CUDA 12.8 for Linux and Windows.
+# CUDA 12.8 covers GTX 10-series (sm_61) up to RTX 50-series (sm_120);
+# CUDA 13 dropped the GTX 10-series, so do not upgrade past 12.x.
+#
+# Runs on pull requests and by hand (workflow_dispatch), which is also how
+# release builds are started.
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CUDA_VERSION: 12.8.1
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    # Ubuntu 20.04 (gcc 9): the Boost 1.70 that Hunter builds does not compile
+    # with the newer glibc of 22.04.
+    container: nvidia/cuda:12.8.1-devel-ubuntu20.04
+    timeout-minutes: 120
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates cmake make g++ perl python3 mesa-common-dev
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Mark workspace as safe for git
+        # The container runs as root on a runner-owned checkout; git describe
+        # refuses such a repository without this.
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Cache Hunter packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.hunter
+          key: hunter-linux-${{ hashFiles('cmake/Hunter/config.cmake', 'CMakeLists.txt') }}
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DETHASHCL=ON -DETHASHCUDA=ON
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Check EmberPow test vectors
+        # Same seed chain, DAG size and 17 hashes as the node (no GPU needed).
+        run: build/ethash/emberpow-test
+
+      - name: Package
+        run: |
+          VERSION=$(git describe --tags --always)
+          NAME=nember-miner-${VERSION}-linux-x86_64-cuda12.8
+          mkdir -p "dist/$NAME"
+          cp build/kawpowminer/kawpowminer "dist/$NAME/"
+          # NVRTC (compiles the KAWPOW kernel at run time) is linked in
+          # statically, so the package has no NVIDIA .so files.
+          cp LICENSE "dist/$NAME/"
+          # ethash/ (cpp-kawpow) is Apache-2.0, which asks for its licence text too
+          cp ethash/LICENSE "dist/$NAME/LICENSE-ethash.txt"
+          # One-click start: asks for the address and pool once, then mines.
+          install -m 755 scripts/start/start-mining.sh "dist/$NAME/"
+          cd dist
+          # The runner has no GPU driver, like a computer with only AMD cards.
+          # The CUDA driver (libcuda) is loaded at run time, and NVRTC and the
+          # OpenCL loader are linked in, so no library may be missing, nothing
+          # may come from the CUDA toolkit, and the miner must start.
+          # The CUDA image sets LD_LIBRARY_PATH; a user's machine does not.
+          env -u LD_LIBRARY_PATH ldd "$NAME/kawpowminer" | tee ldd.txt
+          test "$(grep -cE 'libnvrtc|libcuda|/usr/local/cuda' ldd.txt)" = 0
+          test "$(grep -c 'not found' ldd.txt)" = 0
+          rm ldd.txt
+          env -u LD_LIBRARY_PATH "$NAME/kawpowminer" --version
+          tar czf "$NAME.tar.gz" "$NAME"
+          sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256sum"
+          rm -rf "$NAME"
+          ls -lh
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nember-miner-linux
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      # Boost comes from vcpkg 2024.10.21 (Boost 1.86): Boost 1.87 removed the
+      # boost::asio::io_service API the miner uses.
+      VCPKG_BOOST_TAG: 2024.10.21
+      VCPKG_BOOST_PACKAGES: >-
+        boost-system boost-filesystem boost-thread boost-asio boost-algorithm
+        boost-lexical-cast boost-bind boost-lockfree boost-dll boost-process
+        boost-multiprecision boost-format boost-exception boost-array
+        boost-smart-ptr boost-throw-exception boost-container-hash
+      # jsoncpp, OpenSSL and the Khronos OpenCL SDK come from a newer vcpkg: the
+      # 2024 one needs an MSYS2 pkgconf package that is no longer on the mirrors.
+      VCPKG_LIBS_TAG: 2025.10.17
+      VCPKG_LIBS_PACKAGES: jsoncpp openssl opencl
+      VCPKG_TRIPLET: x64-windows-static
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-binary-cache
+      DEPS: ${{ github.workspace }}\deps
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install CUDA ${{ env.CUDA_VERSION }}
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
+        with:
+          cuda: ${{ env.CUDA_VERSION }}
+          method: network
+          sub-packages: '["nvcc", "cudart", "nvrtc", "nvrtc_dev", "visual_studio_integration"]'
+
+      - name: Cache vcpkg packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vcpkg-binary-cache
+          key: vcpkg-${{ env.VCPKG_BOOST_TAG }}-${{ env.VCPKG_LIBS_TAG }}-${{ env.VCPKG_TRIPLET }}-${{ hashFiles('.github/workflows/build.yml') }}
+          restore-keys: vcpkg-${{ env.VCPKG_BOOST_TAG }}-${{ env.VCPKG_LIBS_TAG }}-${{ env.VCPKG_TRIPLET }}-
+
+      - name: Install libraries (vcpkg)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          foreach ($v in @(@('C:\nvcpkg', $env:VCPKG_BOOST_TAG, $env:VCPKG_BOOST_PACKAGES),
+                           @('C:\nvcpkg-libs', $env:VCPKG_LIBS_TAG, $env:VCPKG_LIBS_PACKAGES))) {
+            git clone --quiet --depth 1 --branch $v[1] https://github.com/microsoft/vcpkg.git $v[0]
+            & "$($v[0])\bootstrap-vcpkg.bat" -disableMetrics
+            & "$($v[0])\vcpkg.exe" install --triplet $env:VCPKG_TRIPLET $v[2].Split(' ')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build CLI11 1.9.1
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          git clone --quiet --depth 1 --branch v1.9.1 https://github.com/CLIUtils/CLI11.git CLI11 || exit /b 1
+          cmake -S CLI11 -B build-cli11 -G Ninja -DBUILD_TESTING=OFF -DCLI11_BUILD_TESTS=OFF -DCLI11_BUILD_EXAMPLES=OFF -DCLI11_BUILD_DOCS=OFF -DCMAKE_INSTALL_PREFIX=%DEPS% || exit /b 1
+          cmake --build build-cli11 --target install || exit /b 1
+
+      - name: Configure
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHUNTER_ENABLED=OFF -DETHASHCL=ON -DETHASHCUDA=ON -DNEMBER_STATIC_MSVC_RUNTIME=ON -DCMAKE_TOOLCHAIN_FILE=C:\nvcpkg\scripts\buildsystems\vcpkg.cmake -DVCPKG_TARGET_TRIPLET=%VCPKG_TRIPLET% "-DCMAKE_PREFIX_PATH=%DEPS%;C:/nvcpkg-libs/installed/%VCPKG_TRIPLET%" -DOPENSSL_ROOT_DIR=C:/nvcpkg-libs/installed/%VCPKG_TRIPLET% -DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_MSVC_STATIC_RT=ON
+
+      - name: Build
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake --build build
+
+      - name: Check EmberPow test vectors
+        shell: cmd
+        run: build\ethash\emberpow-test.exe
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = git describe --tags --always
+          $name = "nember-miner-$version-windows-x64-cuda12.8"
+          $dir = "dist\$name"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item build\kawpowminer\kawpowminer.exe $dir
+          # NVRTC compiles the KAWPOW kernel at run time (redistributable under the CUDA EULA).
+          Copy-Item "$env:CUDA_PATH\bin\nvrtc64_*.dll", "$env:CUDA_PATH\bin\nvrtc-builtins64_*.dll" $dir
+          Copy-Item LICENSE $dir
+          # ethash/ (cpp-kawpow) is Apache-2.0, which asks for its licence text too
+          Copy-Item ethash\LICENSE "$dir\LICENSE-ethash.txt"
+          # One-click start: asks for the address and pool once, then mines.
+          Copy-Item scripts\start\start-mining.bat $dir
+          # The runner has no NVIDIA driver (nvcuda.dll), so the miner cannot
+          # start here; it is tested on a real GPU instead.
+          Get-ChildItem $dir
+          Compress-Archive -Path $dir -DestinationPath "dist\$name.zip"
+          Remove-Item -Recurse $dir
+          $hash = (Get-FileHash "dist\$name.zip" -Algorithm SHA256).Hash.ToLower()
+          # LF line ending, so `sha256sum -c` also works on Linux.
+          [IO.File]::WriteAllText("$PWD\dist\$name.zip.sha256sum", "$hash  $name.zip`n")
+          Get-ChildItem dist
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nember-miner-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
