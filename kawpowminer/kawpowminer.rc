@@ -1,1 +1,35 @@
 IDI_ICON1 ICON DISCARDABLE "kawpowminer.ico"
+
+// Windows version information, shown in the file's Properties dialog.
+// Keep the numbers in sync with PROJECT_VERSION in the top-level CMakeLists.txt.
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     1,2,4,0
+PRODUCTVERSION  1,2,4,0
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Nember developers"
+            VALUE "FileDescription",  "Nember miner (EmberPow GPU miner)"
+            VALUE "FileVersion",      "1.2.4"
+            VALUE "InternalName",     "kawpowminer"
+            VALUE "LegalCopyright",   "GPL-3.0. Nember developers and kawpowminer contributors"
+            VALUE "OriginalFilename", "kawpowminer.exe"
+            VALUE "ProductName",      "Nember miner"
+            VALUE "ProductVersion",   "1.2.4"
+            VALUE "Comments",         "Source: https://github.com/nember-coin/nember-miner"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
