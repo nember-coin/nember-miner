@@ -52,16 +52,12 @@ and usage notes. Program names and options are the same.
 
 ## Install
 
-[Releases][Releases]
+Nember miner builds for *Linux* and *Windows* are on the [Releases] page of
+this repository, each with its SHA256 checksum. Check the checksum, then unpack
+the archive to a place accessible from the command line.
 
-Standalone **executables** for *Linux*, *macOS* and *Windows* are provided in
-the [Releases] section.
-Download an archive for your operating system and unpack the content to a place
-accessible from command line. The kawpowminer is ready to go.
-
-| Builds | Release |
-| ------ | ------- |
-| Last   | [GitHub release](https://github.com/RavenCommunity/kawpowminer/releases) 
+The upstream kawpowminer releases do **not** mine Nember: Nember uses EmberPow,
+which only this miner supports.
 
 
 If you have trouble with missing .dll or CUDA errors, [please install the latest version of CUDA drivers](https://developer.nvidia.com/cuda-downloads) or report to project maintainers.
@@ -79,11 +75,14 @@ kawpowminer --help
 
 ### Examples connecting to pools
 
-Connecting to [MinerMore Testnet](https://minermore.com):
+Connecting to the public Nember solo pool (0% fee, every block pays the finder
+directly):
 
-`./kawpowminer -P stratum+tcp://<wallet>.worker@rvnt.minermore.com:4505` or
+`./kawpowminer -P stratum+tcp://<your N address>.rig1@pool.nember.org:6364` or
 
-`kawpowminer.exe -P stratum+tcp://<wallet>.worker@rvnt.minermore.com:4505`
+`kawpowminer.exe -P stratum+tcp://<your N address>.rig1@pool.nember.org:6364`
+
+See [NEMBER.md](NEMBER.md) and <https://nember.org> for more.
 
 ## Build
 
@@ -156,7 +155,8 @@ KAWPOW_EPOCH_LENGTH = 7500
 
 ## Maintainers & Authors
 
-[![Discord](https://img.shields.io/badge/discord-join%20chat-blue.svg)](https://discord.gg/uvyuqWm)
+These are the upstream kawpowminer authors. For Nember questions use the
+channels linked on <https://nember.org>.
 
 The list of current and past maintainers, authors and contributors to the kawpowminer project.
 Ordered alphabetically. [Contributors statistics since 2015-08-20].
@@ -263,5 +263,5 @@ You have to upgrade your Nvidia drivers. Install cuda 10.2.
 [Contributors statistics since 2015-08-20]: https://github.com/RavenCommunity/kawpowminer/graphs/contributors?from=2015-08-20
 [Genoil's fork]: https://github.com/Genoil/cpp-ethereum
 [Gitter]: https://gitter.im/RavenCommunity/kawpowminer
-[Releases]: https://github.com/RavenCommunity/kawpowminer/releases
+[Releases]: https://github.com/nember-coin/nember-miner/releases
 [Travis CI]: https://travis-ci.org/RavenCommunity/kawpowminer
