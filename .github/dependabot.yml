@@ -1,0 +1,14 @@
+# Dependabot checks the pinned GitHub Actions once a month and opens at most
+# one grouped pull request. Every pull request runs the full CUDA build, so
+# updates are batched to keep CI time low. The Hunter and vcpkg pins
+# (OpenSSL, jsoncpp, Boost) are not covered; they are reviewed by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ["*"]
