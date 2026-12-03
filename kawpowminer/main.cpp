@@ -18,6 +18,7 @@
 #include <CLI/CLI.hpp>
 
 #include <kawpowminer/buildinfo.h>
+#include <kawpowminer/nember_version.h>
 #include <condition_variable>
 
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
@@ -35,6 +36,7 @@
 #include <libethash-cpu/CPUMiner.h>
 #endif
 #include <libpoolprotocols/PoolManager.h>
+#include <libpoolprotocols/UpdateCheck.h>
 
 #if API_CORE
 #include <libapicore/ApiServer.h>
@@ -215,7 +217,7 @@ public:
     {
         std::queue<string> warnings;
 
-        CLI::App app("kawpowminer - GPU ProgPOW(0.9.3) miner for Zing");
+        CLI::App app(NEMBER_DISPLAY_NAME " - EmberPow GPU miner for Nember");
 
         bool bhelp = false;
         string shelpExt;
@@ -369,6 +371,10 @@ public:
 
         app.add_option("--tstop", m_FarmSettings.tempStop, "", true)->check(CLI::Range(30, 100));
         app.add_option("--tstart", m_FarmSettings.tempStart, "", true)->check(CLI::Range(30, 100));
+
+        app.add_option("--gpu-load", m_FarmSettings.gpuLoad, "", true)->check(CLI::Range(10, 100));
+
+        app.add_flag("--no-update-check", m_noUpdateCheck, "");
 
 
         // Exception handling is held at higher level
@@ -744,12 +750,12 @@ public:
 
     void help()
     {
-        cout << "kawpowminer - GPU ProgPOW(0.9.3) miner for Zing" << endl
-             << "minimal usage : kawpowminer [DEVICES_TYPE] [OPTIONS] -P... [-P...]" << endl
+        cout << NEMBER_DISPLAY_NAME " - EmberPow GPU miner for Nember" << endl
+             << "minimal usage : " NEMBER_DISPLAY_NAME " [DEVICES_TYPE] [OPTIONS] -P... [-P...]" << endl
              << endl
              << "Devices type options :" << endl
              << endl
-             << "    By default kawpowminer will try to use all devices types" << endl
+             << "    By default nember-miner will try to use all devices types" << endl
              << "    it can detect. Optionally you can limit this behavior" << endl
              << "    setting either of the following options" << endl
 #if ETH_ETHASHCL
@@ -770,7 +776,7 @@ public:
              << endl
              << "                        For an explication and some samples about" << endl
              << "                        how to fill in this value please use" << endl
-             << "                        kawpowminer --help-ext con" << endl
+             << "                        nember-miner --help-ext con" << endl
              << endl
 
              << "Common Options :" << endl
@@ -808,6 +814,20 @@ public:
              << "                        'misc' Other miscellaneous options" << endl
              << "                        'env'  Using environment variables" << endl
              << "    -V,--version        Show program version and exits" << endl
+             << endl
+             << "Heat and noise :" << endl
+             << endl
+             << "    --gpu-load          INT[10 .. 100] Default = 100" << endl
+             << "                        Percent of the time the GPU computes. Below 100 the" << endl
+             << "                        miner rests the GPU after each round of work, so" << endl
+             << "                        hashrate, power and heat drop roughly in proportion" << endl
+             << "                        (70 gives about 70% of the hashrate)." << endl
+             << "                        For the best hashes per watt lower the power limit" << endl
+             << "                        instead, e.g. 'nvidia-smi -pl 90' (as administrator)." << endl
+             << "    --no-update-check   FLAG Do not check nember.org for a newer version." << endl
+             << "                        The check only reads a small version file once a day" << endl
+             << "                        and prints a notice; it never downloads anything." << endl
+             << "    See also --tstop / --tstart in '" NEMBER_DISPLAY_NAME " -H misc'." << endl
              << endl;
     }
 
@@ -843,7 +863,7 @@ public:
         {
             cout << "API Interface Options :" << endl
                  << endl
-                 << "    kawpowminer provide an interface for monitor and or control" << endl
+                 << "    nember-miner provide an interface for monitor and or control" << endl
                  << "    Please note that information delivered by API interface" << endl
                  << "    may depend on value of --HWMON" << endl
                  << "    A single endpoint is used to accept both HTTP or plain tcp" << endl
@@ -971,7 +991,7 @@ public:
                  << "                        Set number of reconnection retries to same pool"
                  << endl
                  << "    --failover-timeout  INT[0 .. ] Default not set" << endl
-                 << "                        Sets the number of minutes kawpowminer can stay" << endl
+                 << "                        Sets the number of minutes nember-miner can stay" << endl
                  << "                        connected to a fail-over pool before trying to" << endl
                  << "                        reconnect to the primary (the first) connection."
                  << endl
@@ -990,10 +1010,10 @@ public:
                  << "                        0 No monitoring" << endl
                  << "                        1 Monitor temperature and fan percentage" << endl
                  << "                        2 As 1 plus monitor power drain" << endl
-                 << "    --exit              FLAG Stop kawpowminer whenever an error is encountered"
+                 << "    --exit              FLAG Stop nember-miner whenever an error is encountered"
                  << endl
                  << "    --ergodicity        INT[0 .. 2] Default = 0" << endl
-                 << "                        Sets how kawpowminer chooses the nonces segments to"
+                 << "                        Sets how nember-miner chooses the nonces segments to"
                  << endl
                  << "                        search on." << endl
                  << "                        0 A search segment is picked at startup" << endl
@@ -1022,18 +1042,26 @@ public:
                  << "                        0 Parallel load mode (each GPU independently)" << endl
                  << "                        1 Sequential load mode (one GPU after another)" << endl
                  << endl
-                 << "    --tstart            UINT[30 .. 100] Default = 0" << endl
+                 << "    --tstop             UINT[30 .. 100] Default = 0" << endl
                  << "                        Suspend mining on GPU which temperature is above"
                  << endl
                  << "                        this threshold. Implies --HWMON 1" << endl
                  << "                        If not set or zero no temp control is performed"
                  << endl
-                 << "    --tstop             UINT[30 .. 100] Default = 40" << endl
+                 << "    --tstart            UINT[30 .. 100] Default = 40" << endl
                  << "                        Resume mining on previously overheated GPU when "
                     "temp"
                  << endl
                  << "                        drops below this threshold. Implies --HWMON 1" << endl
-                 << "                        Must be lower than --tstart" << endl
+                 << "                        Must be lower than --tstop" << endl
+                 << "    --gpu-load          INT[10 .. 100] Default = 100" << endl
+                 << "                        Percent of the time the GPU computes. Hashrate," << endl
+                 << "                        power and heat drop roughly in proportion." << endl
+                 << "                        'nvidia-smi -pl' (power limit) gives better" << endl
+                 << "                        hashes per watt where it is available." << endl
+                 << "    --no-update-check   FLAG Do not check " NEMBER_UPDATE_URL_TEXT << endl
+                 << "                        for a newer version (checked at start and every" << endl
+                 << "                        24 h; it only prints a notice, never downloads)." << endl
                  << "    -v,--verbosity      INT[0 .. 255] Default = 0 " << endl
                  << "                        Set output verbosity level. Use the sum of :" << endl
                  << "                        1   to log stratum json messages" << endl
@@ -1070,6 +1098,9 @@ public:
                  << "                        if it is not in standard path :" << endl
                  << "                        /etc/ssl/certs/ca-certificates.crt." << endl
 #endif
+                 << "    NEMBER_UPDATE_URL   Testing only: read the version file from this" << endl
+                 << "                        http:// or https:// URL instead of" << endl
+                 << "                        " NEMBER_UPDATE_URL_TEXT << endl
                  << "    SSL_NOVERIFY        set to any value to to disable the verification "
                     "chain "
                     "for"
@@ -1153,16 +1184,16 @@ public:
                  << "    You can add as many -P arguments as you want. Every -P specification"
                  << endl
                  << "    after the first one behaves as fail-over connection. When also the" << endl
-                 << "    the fail-over disconnects kawpowminer passes to the next connection" << endl
+                 << "    the fail-over disconnects nember-miner passes to the next connection" << endl
                  << "    available and so on till the list is exhausted. At that moment" << endl
-                 << "    kawpowminer restarts the connection cycle from the first one." << endl
+                 << "    nember-miner restarts the connection cycle from the first one." << endl
                  << "    An exception to this behavior is ruled by the --failover-timeout" << endl
-                 << "    command line argument. See 'kawpowminer -H misc' for details." << endl
+                 << "    command line argument. See 'nember-miner -H misc' for details." << endl
                  << endl
                  << "    The special notation '-P exit' stops the failover loop." << endl
-                 << "    When kawpowminer reaches this kind of connection it simply quits." << endl
+                 << "    When nember-miner reaches this kind of connection it simply quits." << endl
                  << endl
-                 << "    When using stratum mode kawpowminer tries to auto-detect the correct" << endl
+                 << "    When using stratum mode nember-miner tries to auto-detect the correct" << endl
                  << "    flavour provided by the pool. Should be fine in 99% of the cases." << endl
                  << "    Nevertheless you might want to fine tune the stratum flavour by" << endl
                  << "    any of of the following valid schemes :" << endl
@@ -1211,6 +1242,14 @@ private:
         // Start PoolManager
         PoolManager::p().start();
 
+        if (m_FarmSettings.gpuLoad < 100)
+            cnote << "GPU load limited to " << m_FarmSettings.gpuLoad
+                  << "% (--gpu-load): hashrate and heat drop roughly in proportion";
+
+        // Nember: look for a newer release in the background (never blocks mining)
+        if (!m_noUpdateCheck && m_mode != OperationMode::Simulation)
+            UpdateCheck::start();
+
         // Initialize display timer as sleeper with proper interval
         m_cliDisplayTimer.expires_from_now(boost::posix_time::seconds(m_cliDisplayInterval));
         m_cliDisplayTimer.async_wait(m_io_strand.wrap(boost::bind(
@@ -1228,6 +1267,8 @@ private:
             api.stop();
 
 #endif
+        UpdateCheck::stop();
+
         if (PoolManager::p().isRunning())
             PoolManager::p().stop();
 
@@ -1248,6 +1289,7 @@ private:
     MinerType m_minerType = MinerType::Mixed;
     OperationMode m_mode = OperationMode::None;
     bool m_shouldListDevices = false;
+    bool m_noUpdateCheck = false;  // Nember: --no-update-check
 
     FarmSettings m_FarmSettings;  // Operating settings for Farm
     PoolSettings m_PoolSettings;  // Operating settings for PoolManager
@@ -1298,14 +1340,14 @@ int main(int argc, char** argv)
     auto* bi = kawpowminer_get_buildinfo();
     cout << endl
          << endl
-         << "kawpowminer " << bi->project_version << endl
+         << NEMBER_DISPLAY_NAME " " << bi->project_version << endl
          << "Build: " << bi->system_name << "/" << bi->build_type << "/" << bi->compiler_id << endl
          << endl;
 
     if (argc < 2)
     {
         cerr << "No arguments specified. " << endl
-             << "Try 'kawpowminer --help' to get a list of arguments." << endl
+             << "Try 'nember-miner --help' to get a list of arguments." << endl
              << endl;
         return 1;
     }
@@ -1358,7 +1400,7 @@ int main(int argc, char** argv)
         catch (std::invalid_argument& ex1)
         {
             cerr << "Error: " << ex1.what() << endl
-                 << "Try kawpowminer --help to get an explained list of arguments." << endl
+                 << "Try nember-miner --help to get an explained list of arguments." << endl
                  << endl;
             return 1;
         }

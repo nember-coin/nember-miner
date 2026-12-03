@@ -56,6 +56,7 @@ struct FarmSettings
     unsigned ergodicity = 0;   // 0=default, 1=per session, 2=per job
     unsigned tempStart = 40;   // Temperature threshold to restart mining (if paused)
     unsigned tempStop = 0;     // Temperature threshold to pause mining (overheating)
+    unsigned gpuLoad = 100;    // Nember: percent of time the GPU computes (10..100), see --gpu-load
 };
 
 /**
@@ -234,6 +235,8 @@ public:
     unsigned get_tstart() override { return m_Settings.tempStart; }
 
     unsigned get_tstop() override { return m_Settings.tempStop; }
+
+    unsigned get_gpu_load() override { return m_Settings.gpuLoad; }
 
     unsigned get_ergodicity() override { return m_Settings.ergodicity; }
 

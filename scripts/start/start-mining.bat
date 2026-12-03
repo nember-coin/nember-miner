@@ -90,8 +90,8 @@ echo.
 echo  Saved to %CONF%.
 
 :run
-if not exist "%~dp0kawpowminer.exe" (
-  echo  kawpowminer.exe was not found next to this file.
+if not exist "%~dp0nember-miner.exe" (
+  echo  nember-miner.exe was not found next to this file.
   echo  Keep start-mining.bat in the same folder as the miner.
   pause
   exit /b 1
@@ -108,7 +108,7 @@ rem AMD drivers may refuse the 2.5 GB DAG in one buffer without these; NVIDIA ig
 set "GPU_MAX_ALLOC_PERCENT=100"
 set "GPU_SINGLE_ALLOC_PERCENT=100"
 set "GPU_FORCE_64BIT_PTR=1"
-"%~dp0kawpowminer.exe" -P stratum+tcp://!LOGIN!@!POOL!
+"%~dp0nember-miner.exe" -P stratum+tcp://!LOGIN!@!POOL!
 echo.
 echo  The miner stopped. To change the address or pool, run: start-mining.bat setup
 pause

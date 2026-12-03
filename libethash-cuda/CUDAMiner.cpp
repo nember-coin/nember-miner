@@ -516,6 +516,8 @@ void CUDAMiner::search(
     uint32_t gids[MAX_SEARCH_RESULTS];
     h256 mixHashes[MAX_SEARCH_RESULTS];
 
+    // Nember --gpu-load: start of the current round of GPU work
+    auto round_start = search_start;
 
     while (!done)
     {
@@ -603,6 +605,19 @@ void CUDAMiner::search(
         {
             m_new_work.store(false, std::memory_order_relaxed);
             break;
+        }
+
+        // Nember --gpu-load: let the batches just launched finish, then idle
+        // in proportion to the round time. New work, pause or shutdown end the
+        // idle time at once; their results are read at the next round as usual.
+        if (!done && Farm::f().get_gpu_load() < 100)
+        {
+            for (current_index = 0; current_index < m_settings.streams; current_index++)
+                CUDA_SAFE_CALL(cudaStreamSynchronize(m_streams[current_index]));
+            gpuLoadSleep(std::chrono::steady_clock::now() - round_start, [this]() {
+                return m_new_work.load(std::memory_order_relaxed) || shouldStop() || paused();
+            });
+            round_start = std::chrono::steady_clock::now();
         }
     }
 

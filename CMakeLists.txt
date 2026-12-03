@@ -20,7 +20,10 @@ HunterGate(
 )
 
 project(kawpowminer)
-set(PROJECT_VERSION 1.2.6)
+set(PROJECT_VERSION 1.2.7)
+# Name shown on screen, to pools and in the API, and used for the executable.
+# The internal CMake project stays "kawpowminer" (kawpowminer_get_buildinfo).
+set(NEMBER_DISPLAY_NAME "nember-miner")
 
 cable_set_build_type(DEFAULT Release CONFIGURATION_TYPES Release RelWithDebInfo)
 
@@ -103,6 +106,11 @@ endif()
 
 
 cable_add_buildinfo_library(PROJECT_NAME ${PROJECT_NAME})
+# Nember: display name and plain version next to the generated buildinfo.h
+# (cmake/cable is an upstream submodule, so its struct is not changed).
+# Included as <kawpowminer/nember_version.h> by every target that links
+# kawpowminer-buildinfo.
+configure_file(cmake/nember_version.h.in ${CMAKE_BINARY_DIR}/kawpowminer/nember_version.h @ONLY)
 
 # Nember: EmberPow ethash library, vendored and changed in ethash/ (not from Hunter).
 # Added after the compiler settings so it gets the same flags (for example /MT).

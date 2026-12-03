@@ -405,6 +405,7 @@ void CLMiner::workLoop()
             }
 
             // Run the kernel.
+            auto kernel_start = std::chrono::steady_clock::now();  // Nember --gpu-load
             m_searchKernel.setArg(3, startNonce);
             m_queue.enqueueNDRangeKernel(
                 m_searchKernel, cl::NullRange, m_settings.globalWorkSize, m_settings.localWorkSize);
@@ -432,6 +433,18 @@ void CLMiner::workLoop()
             startNonce += m_settings.globalWorkSize;
             // Report hash count
             updateHashRate(m_settings.localWorkSize, results.hashCount);
+
+            // Nember --gpu-load: wait for this kernel, then idle in proportion
+            // to its run time. New work, pause or shutdown end the idle time at
+            // once (new work also sets the kernel abort flag as usual).
+            if (Farm::f().get_gpu_load() < 100)
+            {
+                m_queue.finish();
+                const h256 header = current.header;
+                gpuLoadSleep(std::chrono::steady_clock::now() - kernel_start, [this, header]() {
+                    return shouldStop() || paused() || work().header != header;
+                });
+            }
         }
 
         m_queue.finish();

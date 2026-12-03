@@ -60,8 +60,8 @@ if [ -z "$ADDRESS" ] || [ -z "$POOL" ]; then
   echo " Saved to $CONF."
 fi
 
-if [ ! -x ./kawpowminer ]; then
-  echo " kawpowminer was not found next to this file."
+if [ ! -x ./nember-miner ]; then
+  echo " nember-miner was not found next to this file."
   echo " Keep start-mining.sh in the same folder as the miner."
   exit 1
 fi
@@ -75,4 +75,4 @@ echo
 # No -U or -G: NVIDIA cards mine with CUDA, AMD cards with OpenCL (beta).
 # AMD drivers may refuse the 2.5 GB DAG in one buffer without these; NVIDIA ignores them.
 export GPU_MAX_ALLOC_PERCENT=100 GPU_SINGLE_ALLOC_PERCENT=100 GPU_FORCE_64BIT_PTR=1
-exec ./kawpowminer -P "stratum+tcp://$LOGIN@$POOL"
+exec ./nember-miner -P "stratum+tcp://$LOGIN@$POOL"

@@ -5,8 +5,8 @@ IDI_ICON1 ICON DISCARDABLE "kawpowminer.ico"
 #include <winver.h>
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,2,6,0
-PRODUCTVERSION  1,2,6,0
+FILEVERSION     1,2,7,0
+PRODUCTVERSION  1,2,7,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 FILEFLAGS       0
 FILEOS          VOS_NT_WINDOWS32
@@ -19,12 +19,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Nember developers"
             VALUE "FileDescription",  "Nember miner (EmberPow GPU miner)"
-            VALUE "FileVersion",      "1.2.6"
-            VALUE "InternalName",     "kawpowminer"
+            VALUE "FileVersion",      "1.2.7"
+            VALUE "InternalName",     "nember-miner"
             VALUE "LegalCopyright",   "GPL-3.0. Nember developers and kawpowminer contributors"
-            VALUE "OriginalFilename", "kawpowminer.exe"
+            VALUE "OriginalFilename", "nember-miner.exe"
             VALUE "ProductName",      "Nember miner"
-            VALUE "ProductVersion",   "1.2.6"
+            VALUE "ProductVersion",   "1.2.7"
             VALUE "Comments",         "Source: https://github.com/nember-coin/nember-miner"
         END
     END

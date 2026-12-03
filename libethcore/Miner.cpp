@@ -188,6 +188,32 @@ void Miner::updateHashRate(uint32_t _groupSize, uint32_t _increment) noexcept
     m_groupCount = 0;
 }
 
+void Miner::gpuLoadSleep(
+    std::chrono::steady_clock::duration _busy, const std::function<bool()>& _wake)
+{
+    using namespace std::chrono;
+    const unsigned load = FarmFace::f().get_gpu_load();
+    if (load >= 100 || load == 0 || _busy <= steady_clock::duration::zero())
+        return;
+
+    // Idle time for this round. Capped below the farm's 5 s hashrate collect
+    // interval (a miner silent for longer is shown as dead) and so that a
+    // stalled round never parks the miner for long.
+    auto idle = duration_cast<microseconds>(_busy) * (100 - load) / load;
+    idle = std::min(idle, duration_cast<microseconds>(seconds(4)));
+
+    const auto until = steady_clock::now() + idle;
+    const auto chunk = milliseconds(50);
+    while (!_wake())
+    {
+        auto now = steady_clock::now();
+        if (now >= until)
+            break;
+        auto left = until - now;
+        std::this_thread::sleep_for(left < chunk ? left : steady_clock::duration(chunk));
+    }
+}
+
 bool Miner::dropThreadPriority()
 {
 #if defined(__linux__)
