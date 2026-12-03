@@ -180,8 +180,9 @@ Quick start
 The release packages contain a start script next to the miner:
 `start-mining.bat` on Windows (double-click it) and `start-mining.sh` on
 Linux (`./start-mining.sh`). The first run asks for your Nember address
-(where the rewards go), the pool (`host:port`) and an optional name for the
-computer, saves them in `nember-miner.conf` and starts mining. Later runs
+(where the rewards go), the pool (`host:port`), an optional name for the
+computer and, from 1.2.7, the GPU load (10–100%, Enter = 100; lower means
+less heat and noise), saves them in `nember-miner.conf` and starts mining. Later runs
 start right away. Run the script with `setup` to change the saved values.
 It runs `nember-miner -P stratum+tcp://ADDRESS.NAME@HOST:PORT`, the same
 command you can type yourself; without `-U` or `-G` NVIDIA cards use CUDA and

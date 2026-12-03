@@ -32,6 +32,9 @@ turn it down:
   ```
   nember-miner -P stratum+tcp://<your N address>.rig1@pool.nember.org:6364 --gpu-load 70
   ```
+  The included `start-mining.bat` / `start-mining.sh` ask for it during setup
+  (run them with `setup` to change it); files saved by older versions keep
+  mining at 100%.
 - **`--tstop T --tstart S`**: pause mining when the GPU reaches T °C and
   resume when it has cooled to S °C (S must be lower than T). Example:
   `--tstop 75 --tstart 65`.
