@@ -27,6 +27,9 @@ jobs:
     runs-on: ubuntu-24.04
     # Ubuntu 20.04 (gcc 9): the Boost 1.70 that Hunter builds does not compile
     # with the newer glibc of 22.04.
+    # Ubuntu 20.04 itself is end-of-life; only the build tools come from it
+    # (OpenSSL and jsoncpp are built from pinned sources by Hunter). Moving to
+    # a newer image needs a newer Boost first; keep CUDA 12.x either way.
     container: nvidia/cuda:12.8.1-devel-ubuntu20.04
     timeout-minutes: 120
     env:
@@ -116,7 +119,10 @@ jobs:
         boost-smart-ptr boost-throw-exception boost-container-hash
       # jsoncpp, OpenSSL and the Khronos OpenCL SDK come from a newer vcpkg: the
       # 2024 one needs an MSYS2 pkgconf package that is no longer on the mirrors.
-      VCPKG_LIBS_TAG: 2025.10.17
+      # Pinned to vcpkg master commit d7174ea (2026-12-02, "[openssl] Switch back
+      # from EOL 3.6 to LTS 3.5 series"): OpenSSL 3.5.10 LTS and jsoncpp 1.9.6,
+      # the same versions as the Linux build. No release tag has 3.5.10 yet.
+      VCPKG_LIBS_REF: d7174ea7ca8398c3aa270ce7d8e48470913fd71b
       VCPKG_LIBS_PACKAGES: jsoncpp openssl opencl
       VCPKG_TRIPLET: x64-windows-static
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-binary-cache
@@ -139,16 +145,20 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vcpkg-binary-cache
-          key: vcpkg-${{ env.VCPKG_BOOST_TAG }}-${{ env.VCPKG_LIBS_TAG }}-${{ env.VCPKG_TRIPLET }}-${{ hashFiles('.github/workflows/build.yml') }}
-          restore-keys: vcpkg-${{ env.VCPKG_BOOST_TAG }}-${{ env.VCPKG_LIBS_TAG }}-${{ env.VCPKG_TRIPLET }}-
+          key: vcpkg-${{ env.VCPKG_BOOST_TAG }}-${{ env.VCPKG_LIBS_REF }}-${{ env.VCPKG_TRIPLET }}-${{ hashFiles('.github/workflows/build.yml') }}
+          restore-keys: vcpkg-${{ env.VCPKG_BOOST_TAG }}-${{ env.VCPKG_LIBS_REF }}-${{ env.VCPKG_TRIPLET }}-
 
       - name: Install libraries (vcpkg)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           foreach ($v in @(@('C:\nvcpkg', $env:VCPKG_BOOST_TAG, $env:VCPKG_BOOST_PACKAGES),
-                           @('C:\nvcpkg-libs', $env:VCPKG_LIBS_TAG, $env:VCPKG_LIBS_PACKAGES))) {
-            git clone --quiet --depth 1 --branch $v[1] https://github.com/microsoft/vcpkg.git $v[0]
+                           @('C:\nvcpkg-libs', $env:VCPKG_LIBS_REF, $env:VCPKG_LIBS_PACKAGES))) {
+            # Fetch by tag or commit id (git clone --branch takes only tags and branches).
+            git init --quiet $v[0]
+            git -C $v[0] fetch --quiet --depth 1 https://github.com/microsoft/vcpkg.git $v[1]
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git -C $v[0] -c advice.detachedHead=false checkout --quiet FETCH_HEAD
             & "$($v[0])\bootstrap-vcpkg.bat" -disableMetrics
             & "$($v[0])\vcpkg.exe" install --triplet $env:VCPKG_TRIPLET $v[2].Split(' ')
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
