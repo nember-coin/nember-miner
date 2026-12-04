@@ -178,6 +178,7 @@ together with code signing: load flags that search only `System32`.
 ## Release
 
 The launcher is a separate download, `nember-miner-gui-X-windows-x64.zip`
-(`Nember Miner GUI.exe`, `nember-miner.exe`, its DLLs, `start-mining.bat`), so the
+(`Nember Miner GUI.exe`, `nember-miner.exe`, its DLLs, `start-mining.bat` and
+`package/README.txt`, which says which file to open), so the
 classic package does not change. Each release lists its SHA256. Before a
 release the `.exe` is checked on VirusTotal.
