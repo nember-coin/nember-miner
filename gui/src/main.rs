@@ -9,6 +9,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod blocks;
 mod conf;
 mod i18n;
 mod miner;
@@ -45,6 +46,11 @@ const FAQ_SAFETY: &str = "https://nember.org/docs/faq/#safety";
 const EXPLORER: &str = "https://explorer.nember.org/";
 const DISCORD: &str = "https://discord.gg/vwwNrSMNVs";
 
+/// Small enough for a 1366×768 laptop at 125 % (about 614 points high); the window scrolls.
+const MIN_HEIGHT: f32 = 520.0;
+/// Room kept free for the Windows task bar when the window is fitted to the screen.
+const TASKBAR: f32 = 48.0;
+
 const MAX_RETRIES: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(15);
 
@@ -69,8 +75,8 @@ fn main() -> eframe::Result {
     });
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Nember Miner")
-        .with_inner_size([gconf.window_width.clamp(420.0, 1600.0), gconf.window_height.clamp(600.0, 1400.0)])
-        .with_min_inner_size([420.0, 600.0]);
+        .with_inner_size([gconf.window_width.clamp(420.0, 1600.0), gconf.window_height.clamp(MIN_HEIGHT, 1400.0)])
+        .with_min_inner_size([420.0, MIN_HEIGHT]);
     if let Some(icon) = icon {
         viewport = viewport.with_icon(Arc::new(icon));
     }
@@ -126,6 +132,8 @@ struct App {
     /// Frames left until the window is minimized after `--autostart`
     /// (a minimize sent before the window is shown is ignored by Windows).
     minimize_in: u8,
+    /// The window was checked against the screen once (a saved or default size can be taller).
+    fitted: bool,
     /// Width of the language menu and Help button, measured each frame for the header layout.
     header_right_w: f32,
 
@@ -135,6 +143,8 @@ struct App {
     toast: Option<(String, bool, Instant)>,
     logo: Option<egui::TextureHandle>,
     autostart_on: bool,
+    /// "Blocks found" from the explorer.
+    blocks: blocks::Poller,
     _single: platform::Single,
 }
 
@@ -194,6 +204,15 @@ impl App {
                 }
             });
         }
+        let blocks = {
+            let ctx = cc.egui_ctx.clone();
+            blocks::Poller::new(GUI_VERSION, move || ctx.request_repaint())
+        };
+        // The test build can be built with a fixed zoom, to check the layout at 150 % and 200 %.
+        #[cfg(feature = "test-hooks")]
+        if let Some(z) = option_env!("NEMBER_GUI_TEST_ZOOM").and_then(|z| z.parse::<f32>().ok()) {
+            cc.egui_ctx.set_zoom_factor(z);
+        }
         let toast = autostart_moved.then(|| (tr.t("autostart_moved"), false, Instant::now()));
         App {
             mem_dir,
@@ -219,12 +238,14 @@ impl App {
             autostart_pending: autostart,
             minimize_in: if autostart { 3 } else { 0 },
             header_right_w: 200.0,
+            fitted: false,
             miner_version,
             notice,
             show_help: false,
             toast,
             logo,
             autostart_on: platform::autostart_enabled(),
+            blocks,
             _single: single,
         }
     }
@@ -349,9 +370,34 @@ impl App {
         if self.autostart_pending {
             self.autostart_pending = false;
             if self.valid_conf().is_some() {
+                self.blocks.start_session();
                 self.start(ctx);
             }
         }
+    }
+
+    /// The default 800-point height does not fit every screen (a 1366×768 laptop has about 728
+    /// pixels above the task bar, fewer points at 125 %). Once the screen size is known, make the
+    /// window shorter and move it up so the title bar and the bottom stay on screen.
+    fn fit_to_screen(&mut self, ctx: &egui::Context) {
+        if self.fitted {
+            return;
+        }
+        let v = ctx.input(|i| i.viewport().clone());
+        let (Some(monitor), Some(outer), Some(inner)) = (v.monitor_size, v.outer_rect, v.inner_rect) else {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        };
+        self.fitted = true;
+        let room = monitor.y - TASKBAR;
+        if outer.height() <= room && outer.bottom() <= room {
+            return;
+        }
+        let frame = outer.height() - inner.height();
+        let inner_h = (room - frame).max(MIN_HEIGHT);
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(inner.width(), inner_h)));
+        let top = (room - inner_h - frame).max(0.0).min(outer.top().max(0.0));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(outer.left(), top)));
     }
 
     fn running(&self) -> bool {
@@ -472,7 +518,10 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
+        self.fit_to_screen(ctx);
         self.watch(ctx);
+        let blocks_address = blocks::address_for(&conf::check_address(&self.address), self.pool_choice == PoolChoice::Public);
+        self.blocks.set(blocks_address, self.running());
         if self.running() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
@@ -580,6 +629,10 @@ impl eframe::App for App {
                 for k in ["help_1", "help_2", "help_3"] {
                     ui.label(tr.t(k));
                 }
+                ui.add_space(4.0);
+                ui.label(RichText::new(tr.t("help_blocks_q")).family(FontFamily::Name("medium".into())));
+                ui.label(RichText::new(tr.t("help_blocks_a")).color(SNOW_DIM));
+                ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui.link(tr.t("help_guide")).clicked() {
                         platform::open_url(GUIDE);
@@ -649,7 +702,7 @@ impl eframe::App for App {
                     let check = conf::check_address(&self.address);
                     ui.horizontal(|ui| {
                         let w = ui.available_width() - 80.0;
-                        let r = ui.add(egui::TextEdit::singleline(&mut self.address).vertical_align(egui::Align::Center).hint_text(tr.t("address_hint")).font(TextStyle::Monospace).desired_width(w).char_limit(64)).labelled_by(addr_label);
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.address).align(egui::Align2::LEFT_CENTER).hint_text(tr.t("address_hint")).font(TextStyle::Monospace).desired_width(w).char_limit(64)).labelled_by(addr_label);
                         if r.changed() {
                             settings_changed = true;
                             self.restored = false;
@@ -694,13 +747,13 @@ impl eframe::App for App {
                         ui.allocate_ui_with_layout(Vec2::new(half, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.set_width(half);
                             let worker_label = ui.add(egui::Label::new(RichText::new(tr.t("worker_label")).color(SNOW_DIM)).wrap()).id;
-                            if ui.add(egui::TextEdit::singleline(&mut self.worker).vertical_align(egui::Align::Center).hint_text("livingroom").desired_width(half).char_limit(32)).labelled_by(worker_label).changed() {
+                            if ui.add(egui::TextEdit::singleline(&mut self.worker).align(egui::Align2::LEFT_CENTER).hint_text("livingroom").desired_width(half).char_limit(32)).labelled_by(worker_label).changed() {
                                 settings_changed = true;
                             }
                         });
                     });
                     if self.pool_choice == PoolChoice::Own {
-                        if ui.add(egui::TextEdit::singleline(&mut self.own_pool).vertical_align(egui::Align::Center).hint_text(tr.t("pool_own_hint")).desired_width(f32::INFINITY)).changed() {
+                        if ui.add(egui::TextEdit::singleline(&mut self.own_pool).align(egui::Align2::LEFT_CENTER).hint_text(tr.t("pool_own_hint")).desired_width(f32::INFINITY)).changed() {
                             settings_changed = true;
                             gui_changed = true;
                         }
@@ -790,6 +843,7 @@ impl eframe::App for App {
                             }
                         }
                     }
+                    blocks_strip(ui, tr, &self.blocks.state(), running, &explorer);
                 });
 
                 // hints and errors
@@ -894,6 +948,7 @@ impl eframe::App for App {
             self.stop();
         }
         if do_start {
+            self.blocks.start_session();
             self.start(ctx);
         }
 
@@ -911,6 +966,84 @@ impl eframe::App for App {
             let _ = conf::write_last_gui_conf(m, &self.gconf);
         }
     }
+}
+
+/// "Blocks found" under the three status boxes: one quiet row, full width, so it fits a
+/// 420 px window. The words on the right go to a second row only when they do not fit.
+/// Hidden until the explorer has answered once for this address.
+fn blocks_strip(ui: &mut egui::Ui, tr: &Tr, st: &blocks::State, running: bool, explorer: &str) {
+    let Some(total) = st.total else { return };
+    let now = Instant::now();
+    let fresh = st.highlight(now);
+    if let (Some(_), Some((t, _, _))) = (fresh, st.new_block) {
+        ui.ctx().request_repaint_after(blocks::HIGHLIGHT.saturating_sub(now.duration_since(t)));
+    }
+    ui.add_space(6.0);
+    let note = fresh.map(|h| RichText::new(tr.f("block_new", &[("height", &h.map(blocks::group).unwrap_or_else(|| "?".into()))])).small().color(AMBER));
+    let session = match (running, st.session()) {
+        (true, Some(n)) => Some(RichText::new(tr.f("blocks_session", &[("n", &blocks::group(n))])).small().color(SNOW_DIM)),
+        _ => None,
+    };
+    let link = RichText::new(format!("{} ›", tr.t("link_explorer"))).small().color(FROST);
+    let label = RichText::new(tr.t("blocks_found")).small().color(SNOW_DIM);
+    let number = RichText::new(blocks::group(total)).size(16.0).family(FontFamily::Name("medium".into())).color(if st.stale { SNOW_DIM } else { SNOW });
+    // The border is always drawn (same colour as the box when quiet), so a new block moves nothing.
+    let border = if fresh.is_some() { AMBER } else { COAL_2 };
+    let r = egui::Frame::new().fill(COAL_2).stroke(Stroke::new(1.0, border)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let width = |t: &RichText| egui::WidgetText::from(t.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, TextStyle::Body).size().x;
+        let gap = ui.spacing().item_spacing.x;
+        let left_w = width(&label) + width(&number) + gap + session.as_ref().map_or(0.0, |s| width(s) + gap);
+        let right_w = width(&link) + note.as_ref().map_or(0.0, |n| width(n) + width(&RichText::new("·").small()) + 2.0 * gap);
+        let one_row = left_w + right_w + 3.0 * gap <= ui.available_width();
+        let mut open = false;
+        // the notes and the link, in reading order (left to right)
+        let mut right = |ui: &mut egui::Ui| {
+            if let Some(n) = &note {
+                ui.label(n.clone());
+                ui.label(RichText::new("·").small().color(SNOW_DIM));
+            }
+            if ui.link(link.clone()).clicked() {
+                open = true;
+            }
+        };
+        ui.horizontal(|ui| {
+            ui.label(label.clone());
+            ui.label(number.clone());
+            if let Some(s) = &session {
+                ui.label(s.clone());
+            }
+            if one_row {
+                let w = ui.available_width();
+                ui.add_space((w - right_w - gap).max(0.0));
+                right(ui);
+            }
+        });
+        if !one_row {
+            ui.horizontal_wrapped(|ui| right(ui));
+        }
+        if open {
+            platform::open_url(explorer);
+        }
+    });
+    let mut tip = tr.t("blocks_tip");
+    if let Some(h) = st.last_height {
+        tip = format!("{}
+
+{tip}", tr.f("blocks_last", &[("height", &blocks::group(h))]));
+    }
+    if total == 0 {
+        tip = format!("{}
+
+{tip}", tr.t("blocks_zero_tip"));
+    }
+    if st.stale {
+        let mins = st.updated.map(|u| (now.duration_since(u).as_secs() / 60).to_string()).unwrap_or_default();
+        tip = format!("{}
+
+{tip}", tr.f("blocks_stale", &[("minutes", &mins)]));
+    }
+    r.response.on_hover_text(tip);
 }
 
 fn status_line(app: &App, tr: &Tr, stats: Option<&miner::Stats>) -> (Color32, String) {

@@ -32,6 +32,24 @@ languages are marked "beta" until a native speaker has checked them.
 - Version notice from `https://nember.org/miner-version.json` at start and once
   a day: up to date, new version (yellow) or important update (red). It only
   opens the release page in the browser. It never downloads or installs anything.
+- "Blocks found": how many blocks in the chain paid this address, from
+  `https://explorer.nember.org/api/mined/<address>` (public, read-only; only the
+  address is sent, and it is public anyway). Asked once when a valid address is
+  entered, right after Start and every 2 minutes while mining; never while
+  stopped. Shown only for a main-network address on the public pool, because
+  that pool pays each block straight to the miner's address; another pool may
+  pay later in a normal transaction. It is the same number as "Blocks found" on
+  the explorer's address page and the "Mined" entries for that address in the
+  wallet. "(n this session)" counts from the last Start (an automatic restart
+  after a crash keeps counting) and never goes below zero after a chain
+  reorganisation. A new block is marked "Block found! #height" for 10 minutes
+  (a still amber border, nothing blinks); if a reorganisation takes it away,
+  the mark goes too. When the explorer cannot be reached, the last number
+  stays, greyed out, with its age in the tooltip. Help explains why a wallet
+  can show another number (other addresses, still syncing, immature for 100
+  blocks, a block that lost the race is counted nowhere).
+- The window is fitted to the screen at start: a saved or default height that
+  is taller than the screen above the task bar is made shorter.
 - Links open only nember.org, explorer.nember.org, github.com/nember-coin and
   the Nember Discord invite.
 - It never shows a price, a value in money or a profit estimate.
@@ -82,6 +100,8 @@ needs to be installed on Windows itself:
 cd gui
 ./build.sh test      # unit tests (Linux)
 ./build.sh windows   # dist/Nember Miner GUI.exe and dist/fake-miner.exe, prints SHA256
+./build.sh windows-test            # test build only, see "Blocks found" below
+ZOOM=1.5 ./build.sh windows-test   # the same with the interface zoomed to 150 %
 ```
 
 The first run builds the image `nember-gui-builder:1.100.1` from `Dockerfile`.
@@ -129,10 +149,44 @@ notice appears.
 - Version notice with the live file; second launcher shows a message instead.
 - Start with Windows: registry value added and removed; `--autostart` starts
   mining with the window minimized.
-- Smallest window: 420 × 600 (Windows refuses to drag it smaller).
+- Smallest window: 420 × 520 (Windows refuses to drag it smaller); the content
+  scrolls. A window taller than the screen is made shorter at start.
 
-Not yet checked: display scaling 150 % / 200 %, sleep and wake, and a real
-graphics card (planned on an RTX 3050 with `pool.nember.org`).
+Not yet checked: real display scaling 150 % / 200 % (only the interface zoom of
+the test build), sleep and wake.
+
+### "Blocks found" without the real explorer
+
+`./build.sh windows-test` builds `dist/Nember Miner GUI (test build).exe`. It is
+the same program, except that it asks `http://127.0.0.1:18799/api/mined/`
+every 5 s instead of the real explorer every 2 minutes (fixed when it is built;
+the release build has no way to change the address). It is never released.
+`tools/fake-explorer.py` answers there; `state.json` next to it chooses the
+answer: `{"blocks": 3, "last": 48210, "mode": "ok"}`, with `mode` one of `ok`,
+`down` (connection closed), `slow` (20 s), `garbage` (HTML), `503`, `other`
+(an answer about another address).
+
+Checked (December 2026, Windows 11, test build with the fake miner):
+
+- 0 → 1 block: "Block found! #48 210" with an amber border, "(1 this session)";
+  still shown 17 s later (it stays 10 minutes).
+- 3 → 2 (reorganisation): the mark goes away, the session does not go negative.
+- Explorer closed, HTML, 503, another address: the last number stays, greyed;
+  back to normal with the next good answer. A 20 s answer does not hold up the
+  window.
+- Stop: the session part goes, the total stays, no questions while stopped.
+  Start again: "(0 this session)".
+- Miner crash and automatic restart: the session keeps counting.
+- Own pool, address with a typo: no row, no question.
+- No duplicate question at Start.
+- All 7 languages at 420 × 690 (a 1366 × 768 laptop) and 420 × 640, English,
+  German and Russian at 700 × 800 and 1600 × 1000, and at zoom 1.5 and 2: one
+  row when there is room, otherwise the second part wraps; nothing is cut.
+- Release build with the live explorer: the same number as the address page.
+- Windows Defender: the release and test builds scan clean. (An earlier test
+  build that read the explorer address from an environment variable at run
+  time was flagged by Defender's machine-learning check as
+  `Trojan:Win32/Bearfoos.A!ml`; the address is now fixed at build time.)
 
 ## Load on the computer
 

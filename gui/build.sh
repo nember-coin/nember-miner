@@ -16,6 +16,12 @@ case "$1" in
     $RUN cargo build --locked --release --target x86_64-pc-windows-gnu --example fake-miner
     $RUN cp /target/x86_64-pc-windows-gnu/release/examples/fake-miner.exe /src/dist/fake-miner.exe
     sha256sum "dist/Nember Miner GUI.exe" ;;
+  windows-test)
+    # Test build only, never released: asks a fake explorer on 127.0.0.1:18799 every 5 s.
+    # ZOOM=1.5 ./build.sh windows-test builds it with that zoom (layout check at 150 %).
+    $RUN sh -c "NEMBER_GUI_TEST_ZOOM=${ZOOM:-} cargo build --locked --release --target x86_64-pc-windows-gnu --features test-hooks --target-dir /target/test-hooks"
+    mkdir -p dist
+    $RUN cp /target/test-hooks/x86_64-pc-windows-gnu/release/nember-miner-gui.exe "/src/dist/Nember Miner GUI (test build${ZOOM:+ zoom $ZOOM}).exe" ;;
   lock) $RUN cargo generate-lockfile ;;
-  *) echo "usage: $0 test|windows|lock"; exit 1 ;;
+  *) echo "usage: $0 test|windows|windows-test|lock"; exit 1 ;;
 esac
