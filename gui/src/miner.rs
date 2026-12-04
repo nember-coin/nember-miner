@@ -64,6 +64,13 @@ pub fn hint_for(line: &str) -> Option<Hint> {
     }
 }
 
+/// The two lines the miner writes each time this launcher asks for its status (every 2 s).
+/// A plain miner window has none of them, so they are left out of the details and the
+/// copied log. Any other API line (another address, a bad password) is kept.
+pub fn is_own_status_poll(line: &str) -> bool {
+    line.contains("New API session from 127.0.0.1:") || line.trim_end().ends_with("API : Method miner_getstatdetail requested")
+}
+
 /// Removes colour codes in case a line still has them.
 pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -96,6 +103,9 @@ pub struct LogBuf {
 impl LogBuf {
     pub fn push(&mut self, line: String) {
         let line = strip_ansi(&line);
+        if is_own_status_poll(&line) {
+            return;
+        }
         if let Some(h) = hint_for(&line) {
             // the more serious hint wins
             if self.hint.is_none_or(|old| !old.fatal()) {
@@ -339,6 +349,20 @@ impl Drop for Miner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_status_polls_are_left_out() {
+        assert!(is_own_status_poll(" i 00:05:39 <unknown> New API session from 127.0.0.1:60401"));
+        assert!(is_own_status_poll(" i 00:05:39 <unknown> API : Method miner_getstatdetail requested"));
+        assert!(!is_own_status_poll(" i 00:05:39 <unknown> New API session from 192.168.1.20:60401"));
+        assert!(!is_own_status_poll(" i 00:05:39 <unknown> API : Method miner_restart requested"));
+        assert!(!is_own_status_poll(" m 00:05:38 <unknown> 0:01 A5 10.44 Mh - cu0 10.44 65C 66%"));
+        let mut log = LogBuf::default();
+        log.push(" i 00:05:41 <unknown> New API session from 127.0.0.1:60402".into());
+        log.push(" i 00:05:41 <unknown> API : Method miner_getstatdetail requested".into());
+        log.push(" cu 00:05:40 cuda-0    Job: 6ed950df... Sol: 0xb2a7 found in 7.20 sec".into());
+        assert_eq!(log.lines.len(), 1);
+    }
 
     #[test]
     fn hints_from_real_miner_lines() {

@@ -19,7 +19,10 @@ languages are marked "beta" until a native speaker has checked them.
   accepted / rejected shares, one row per card when there are several.
 - "Show details": the miner's own log lines (last 1000). They open by themselves
   on Start (and on "Start with Windows"); hiding them is kept until the next Start,
-  also across a restart after a crash. "Copy log" copies them
+  also across a restart after a crash. The two lines the miner writes each time
+  the launcher asks for its status ("New API session from 127.0.0.1",
+  "miner_getstatdetail requested") are left out; any other API line is kept.
+  "Copy log" copies them
   with your address shortened, so it can be pasted into `#mining-help`.
 - "Classic miner window": runs the miner in its normal console window instead.
 - If the miner stops by itself it is started again up to 3 times (15 s apart).
