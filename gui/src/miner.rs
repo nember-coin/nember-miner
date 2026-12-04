@@ -71,6 +71,32 @@ pub fn is_own_status_poll(line: &str) -> bool {
     line.contains("New API session from 127.0.0.1:") || line.trim_end().ends_with("API : Method miner_getstatdetail requested")
 }
 
+/// The miner's status line ends each card with its sensors, `67C 69%` (fan) and sometimes the
+/// power glued on (`67C 69%130.017000`). The window shows the temperature in its own box,
+/// so the log keeps speed and shares only. Other lines are left as they are.
+pub fn without_sensors(line: &str) -> String {
+    let body = line.trim_start();
+    if !body.starts_with("m ") {
+        return line.to_string();
+    }
+    let digits = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit());
+    let is_temp = |t: &str| t.strip_suffix('C').is_some_and(|n| digits(n.strip_prefix('-').unwrap_or(n)));
+    let is_fan = |t: &str| t.split_once('%').is_some_and(|(a, b)| digits(a) && b.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    let words: Vec<&str> = body.split(' ').collect();
+    let mut kept = Vec::with_capacity(words.len());
+    let mut i = 0;
+    while i < words.len() {
+        if is_temp(words[i]) && words.get(i + 1).is_some_and(|w| is_fan(w)) {
+            i += 2;
+            continue;
+        }
+        kept.push(words[i]);
+        i += 1;
+    }
+    let indent = &line[..line.len() - body.len()];
+    format!("{indent}{}", kept.join(" ").trim_end())
+}
+
 /// Removes colour codes in case a line still has them.
 pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -106,6 +132,7 @@ impl LogBuf {
         if is_own_status_poll(&line) {
             return;
         }
+        let line = without_sensors(&line);
         if let Some(h) = hint_for(&line) {
             // the more serious hint wins
             if self.hint.is_none_or(|old| !old.fatal()) {
@@ -362,6 +389,16 @@ mod tests {
         log.push(" i 00:05:41 <unknown> API : Method miner_getstatdetail requested".into());
         log.push(" cu 00:05:40 cuda-0    Job: 6ed950df... Sol: 0xb2a7 found in 7.20 sec".into());
         assert_eq!(log.lines.len(), 1);
+    }
+
+    #[test]
+    fn sensors_are_left_out_of_status_lines() {
+        assert_eq!(without_sensors(" m 00:12:02 <unknown> 0:03 A22 10.43 Mh - cu0 10.43 67C 69%"), " m 00:12:02 <unknown> 0:03 A22 10.43 Mh - cu0 10.43");
+        assert_eq!(without_sensors(" m 14:00 main 0:10 A9:R1 21.1 Mh - cu0 10.5 65C 65%130.017000 cu1 10.6 0C 0%"), " m 14:00 main 0:10 A9:R1 21.1 Mh - cu0 10.5 cu1 10.6");
+        // other lines, even with the same words, stay as they are
+        assert_eq!(without_sensors(" i 00:12:01 <unknown> Epoch : 0 Difficulty : 84.05 Mh"), " i 00:12:01 <unknown> Epoch : 0 Difficulty : 84.05 Mh");
+        assert_eq!(without_sensors(" i 14:00 main GPU0 at 67C 69%"), " i 14:00 main GPU0 at 67C 69%");
+        assert_eq!(without_sensors(" m 00:12:02 <unknown> 0:03 A22 10.43 Mh - cu0 10.43"), " m 00:12:02 <unknown> 0:03 A22 10.43 Mh - cu0 10.43");
     }
 
     #[test]

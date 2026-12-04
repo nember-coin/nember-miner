@@ -22,6 +22,8 @@ languages are marked "beta" until a native speaker has checked them.
   also across a restart after a crash. The two lines the miner writes each time
   the launcher asks for its status ("New API session from 127.0.0.1",
   "miner_getstatdetail requested") are left out; any other API line is kept.
+  The status lines leave out each card's sensors (`67C 69%`), which the window
+  already shows in its own box.
   "Copy log" copies them
   with your address shortened, so it can be pasted into `#mining-help`.
 - "Classic miner window": runs the miner in its normal console window instead.
