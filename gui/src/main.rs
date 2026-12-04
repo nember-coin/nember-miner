@@ -121,6 +121,8 @@ struct App {
     /// Frames left until the window is minimized after `--autostart`
     /// (a minimize sent before the window is shown is ignored by Windows).
     minimize_in: u8,
+    /// Width of the language menu and Help button, measured each frame for the header layout.
+    header_right_w: f32,
 
     miner_version: Option<String>,
     notice: Arc<Mutex<Option<Notice>>>,
@@ -184,6 +186,7 @@ impl App {
             start_error: None,
             autostart_pending: autostart,
             minimize_in: if autostart { 3 } else { 0 },
+            header_right_w: 200.0,
             miner_version,
             notice,
             show_help: false,
@@ -462,11 +465,17 @@ impl eframe::App for App {
                 if let Some(t) = &self.logo {
                     ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(28.0)));
                 }
-                ui.vertical(|ui| {
+                // The title column gets what the language menu and Help leave, and cuts its text
+                // instead of running under them. Their width is measured on the previous frame.
+                let left_w = (ui.available_width() - self.header_right_w - 10.0).max(60.0);
+                ui.allocate_ui_with_layout(Vec2::new(left_w, 34.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_max_width(left_w);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new("Nember Miner").heading());
-                    let mv = self.miner_version.clone().unwrap_or_else(|| tr.t("miner_missing"));
-                    ui.label(RichText::new(format!("GUI {GUI_VERSION} · nember-miner {mv}")).small().color(SNOW_DIM));
+                    ui.add(egui::Label::new(RichText::new("Nember Miner").heading()).truncate());
+                    let mv = self.miner_version.as_deref().map(|v| v.split('+').next().unwrap_or(v).to_string()).unwrap_or_else(|| tr.t("miner_missing"));
+                    let full = self.miner_version.clone().unwrap_or_else(|| mv.clone());
+                    ui.add(egui::Label::new(RichText::new(format!("GUI {GUI_VERSION} · miner {mv}")).small().color(SNOW_DIM)).truncate())
+                        .on_hover_text(format!("Nember Miner GUI {GUI_VERSION}\nnember-miner {full}"));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let help = ui.selectable_label(self.show_help, RichText::new(format!("?  {}", tr.t("help"))));
@@ -485,6 +494,11 @@ impl eframe::App for App {
                     // Screen readers: say what this menu is, in English and the current language.
                     let name = if tr.code == "en" { "Language".to_string() } else { format!("Language / {}", cur.name) };
                     ui.ctx().accesskit_node_builder(lang_combo.response.id, |n| n.set_label(name));
+                    let w = ui.min_rect().width();
+                    if (w - self.header_right_w).abs() > 0.5 {
+                        self.header_right_w = w;
+                        ui.ctx().request_repaint();
+                    }
                 });
             });
         });

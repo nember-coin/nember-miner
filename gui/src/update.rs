@@ -36,6 +36,8 @@ pub enum Notice {
 /// "1.2.7" → (1,2,7,true); "0.1.0-beta" → (0,1,0,false): a beta is older than the release.
 fn key(v: &str) -> Option<(u32, u32, u32, bool)> {
     let v = v.trim().trim_start_matches('v');
+    // Build metadata ("1.2.7+commit.f73165a") does not change the order.
+    let v = v.split_once('+').map_or(v, |(c, _)| c);
     let (core, pre) = match v.split_once('-') {
         Some((c, p)) => (c, Some(p)),
         None => (v, None),
@@ -100,6 +102,8 @@ mod tests {
         assert!(!newer("0.1.0-beta", "0.1.0"));
         assert!(newer("v1.3.0-mainnet", "1.2.7") || newer("1.3.0", "1.2.7"));
         assert!(!newer("garbage", "1.2.7"));
+        assert!(newer("1.2.8", "1.2.7+commit.f73165a"));
+        assert!(!newer("1.2.7", "1.2.7+commit.f73165a"));
     }
 
     #[test]
