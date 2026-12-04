@@ -649,7 +649,7 @@ impl eframe::App for App {
                     let check = conf::check_address(&self.address);
                     ui.horizontal(|ui| {
                         let w = ui.available_width() - 80.0;
-                        let r = ui.add(egui::TextEdit::singleline(&mut self.address).hint_text(tr.t("address_hint")).font(TextStyle::Monospace).desired_width(w).char_limit(64)).labelled_by(addr_label);
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.address).vertical_align(egui::Align::Center).hint_text(tr.t("address_hint")).font(TextStyle::Monospace).desired_width(w).char_limit(64)).labelled_by(addr_label);
                         if r.changed() {
                             settings_changed = true;
                             self.restored = false;
@@ -694,13 +694,13 @@ impl eframe::App for App {
                         ui.allocate_ui_with_layout(Vec2::new(half, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.set_width(half);
                             let worker_label = ui.add(egui::Label::new(RichText::new(tr.t("worker_label")).color(SNOW_DIM)).wrap()).id;
-                            if ui.add(egui::TextEdit::singleline(&mut self.worker).hint_text("livingroom").desired_width(half).char_limit(32)).labelled_by(worker_label).changed() {
+                            if ui.add(egui::TextEdit::singleline(&mut self.worker).vertical_align(egui::Align::Center).hint_text("livingroom").desired_width(half).char_limit(32)).labelled_by(worker_label).changed() {
                                 settings_changed = true;
                             }
                         });
                     });
                     if self.pool_choice == PoolChoice::Own {
-                        if ui.add(egui::TextEdit::singleline(&mut self.own_pool).hint_text(tr.t("pool_own_hint")).desired_width(f32::INFINITY)).changed() {
+                        if ui.add(egui::TextEdit::singleline(&mut self.own_pool).vertical_align(egui::Align::Center).hint_text(tr.t("pool_own_hint")).desired_width(f32::INFINITY)).changed() {
                             settings_changed = true;
                             gui_changed = true;
                         }
