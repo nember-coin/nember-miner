@@ -298,6 +298,19 @@ impl App {
         self.toast = Some((text, bad, Instant::now()));
     }
 
+    /// A Start by the user or by autostart (not a retry after a crash): counts blocks from
+    /// here and opens the details, so the miner's own lines are in view from the first second.
+    /// The user can still hide them while mining; a retry leaves that choice alone.
+    fn begin_session(&mut self, ctx: &egui::Context) {
+        self.blocks.start_session();
+        if !self.gconf.show_details {
+            self.gconf.show_details = true;
+            self.gconf.custom_pool = self.own_pool.clone();
+            self.save_gui_conf();
+        }
+        self.start(ctx);
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
         let Some(c) = self.valid_conf() else { return };
         self.restored = false;
@@ -370,8 +383,7 @@ impl App {
         if self.autostart_pending {
             self.autostart_pending = false;
             if self.valid_conf().is_some() {
-                self.blocks.start_session();
-                self.start(ctx);
+                self.begin_session(ctx);
             }
         }
     }
@@ -948,8 +960,7 @@ impl eframe::App for App {
             self.stop();
         }
         if do_start {
-            self.blocks.start_session();
-            self.start(ctx);
+            self.begin_session(ctx);
         }
 
         // Redraw only when needed. While mining, `logic` asks once a second (the clock);
