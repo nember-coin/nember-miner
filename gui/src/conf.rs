@@ -179,6 +179,10 @@ pub fn miner_args(c: &MinerConf, api_port: u16, classic: bool) -> Vec<String> {
     a.push("--api-bind".into());
     a.push(format!("127.0.0.1:-{api_port}"));
     a.push("--no-update-check".into());
+    // Read the card's temperature and fan (NVML / ADL). Read-only, changes nothing on the card.
+    // Level 2 would add power, but the miner then prints it without a unit in the log line.
+    a.push("--HWMON".into());
+    a.push("1".into());
     if !classic {
         a.push("--nocolor".into());
     }
@@ -382,12 +386,12 @@ mod tests {
         let c = MinerConf { address: "Naddr".into(), pool: "pool.nember.org:6364".into(), worker: "pc1".into(), load: 70 };
         assert_eq!(
             miner_args(&c, 4321, false).join(" "),
-            "-P stratum+tcp://Naddr.pc1@pool.nember.org:6364 --gpu-load 70 --api-bind 127.0.0.1:-4321 --no-update-check --nocolor"
+            "-P stratum+tcp://Naddr.pc1@pool.nember.org:6364 --gpu-load 70 --api-bind 127.0.0.1:-4321 --no-update-check --HWMON 1 --nocolor"
         );
         let c = MinerConf { worker: String::new(), load: 100, ..c };
         assert_eq!(
             miner_args(&c, 1, true).join(" "),
-            "-P stratum+tcp://Naddr@pool.nember.org:6364 --api-bind 127.0.0.1:-1 --no-update-check"
+            "-P stratum+tcp://Naddr@pool.nember.org:6364 --api-bind 127.0.0.1:-1 --no-update-check --HWMON 1"
         );
     }
 

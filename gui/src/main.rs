@@ -765,7 +765,11 @@ impl eframe::App for App {
                         Some(s) if self.miner.is_some() => {
                             let d = s.devices.first();
                             let name = if s.devices.len() > 1 { format!("{} × GPU", s.devices.len()) } else { d.map(|d| short_gpu(&d.name)).unwrap_or_else(|| tr.t("card")) };
-                            let val = d.map(|d| if d.power_w > 0.0 { format!("{} °C · {:.0} W", d.temp_c, d.power_w) } else { format!("{} °C", d.temp_c) }).unwrap_or(dash.clone());
+                            let val = d.map(|d| match (d.temp_c > 0, d.power_w > 0.0) {
+                                (true, true) => format!("{} °C · {:.0} W", d.temp_c, d.power_w),
+                                (true, false) => format!("{} °C", d.temp_c),
+                                _ => dash.clone(),
+                            }).unwrap_or(dash.clone());
                             let speed = if s.hashrate > 0.0 { format_hashrate(s.hashrate) } else { dash.clone() };
                             (speed, name, val, format!("{} / {}", s.accepted, s.rejected))
                         }
@@ -779,7 +783,10 @@ impl eframe::App for App {
                     if let Some(s) = &stats {
                         if s.devices.len() > 1 && self.miner.is_some() {
                             for d in &s.devices {
-                                ui.label(RichText::new(format!("{}  ·  {}  ·  {} °C  ·  {:.0} W", short_gpu(&d.name), format_hashrate(d.hashrate), d.temp_c, d.power_w)).small().color(SNOW_DIM));
+                                let mut line = format!("{}  ·  {}", short_gpu(&d.name), format_hashrate(d.hashrate));
+                                if d.temp_c > 0 { line += &format!("  ·  {} °C", d.temp_c); }
+                                if d.power_w > 0.0 { line += &format!("  ·  {:.0} W", d.power_w); }
+                                ui.label(RichText::new(line).small().color(SNOW_DIM));
                             }
                         }
                     }
