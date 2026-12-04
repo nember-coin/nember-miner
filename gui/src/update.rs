@@ -54,8 +54,11 @@ pub fn newer(remote: &str, local: &str) -> bool {
     }
 }
 
+/// A download link from the version file may only lead to Nember's releases or website,
+/// not to a chat invite, even if the file on the website was changed by someone else.
 fn safe_url(u: &str) -> String {
-    if crate::platform::allowed_url(u) { u.to_string() } else { RELEASES_URL.to_string() }
+    let download = u.starts_with("https://github.com/nember-coin/") || u.starts_with("https://nember.org/");
+    if download && crate::platform::allowed_url(u) { u.to_string() } else { RELEASES_URL.to_string() }
 }
 
 /// Decides what the window shows. `miner` is None when nember-miner.exe was not found.
@@ -132,5 +135,9 @@ mod tests {
             Notice::New { url, .. } => assert_eq!(url, RELEASES_URL),
             n => panic!("{n:?}"),
         }
+        for bad in ["https://discord.gg/someinvite", "https://github.com/nember-coin/../x/y"] {
+            assert_eq!(safe_url(bad), RELEASES_URL);
+        }
+        assert_eq!(safe_url("https://github.com/nember-coin/nember-miner/releases/tag/v1.2.8"), "https://github.com/nember-coin/nember-miner/releases/tag/v1.2.8");
     }
 }

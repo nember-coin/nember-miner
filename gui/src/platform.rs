@@ -13,7 +13,10 @@ pub fn allowed_url(url: &str) -> bool {
     ["https://nember.org/", "https://explorer.nember.org/", "https://github.com/nember-coin/", "https://discord.gg/"]
         .iter()
         .any(|p| url.starts_with(p))
-        && !url.chars().any(|c| c.is_whitespace() || c == '"' || c.is_control())
+        && !url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\' || c.is_control())
+        // "/nember-coin/../someone-else" would leave the allowed path once the browser tidies it.
+        && !url.contains("..")
+        && !url.to_ascii_lowercase().contains("%2e")
 }
 
 #[cfg(windows)]
@@ -223,5 +226,9 @@ mod tests {
         assert!(!allowed_url("https://github.com/someone-else/miner"));
         assert!(!allowed_url("https://nember.org/\" & calc"));
         assert!(!allowed_url("file:///C:/Windows/system32/calc.exe"));
+        assert!(!allowed_url("https://github.com/nember-coin/../someone-else/miner"));
+        assert!(!allowed_url("https://github.com/nember-coin/%2E%2E/someone-else/miner"));
+        assert!(!allowed_url("https://github.com/nember-coin/\\..\\someone-else"));
+        assert!(!allowed_url("https://github.com/nember-coinx/miner"));
     }
 }
