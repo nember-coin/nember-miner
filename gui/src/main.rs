@@ -1,0 +1,891 @@
+// Copyright (c) 2026 Nember developers
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or http://www.opensource.org/licenses/mit-license.php.
+
+//! Nember Miner: a small window around nember-miner. Address, pool, GPU load,
+//! Start and Stop, the status, and the miner's own log for those who want it.
+//! The miner itself is the unchanged command-line program; start-mining.bat
+//! keeps working and shares the same settings file.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod conf;
+mod i18n;
+mod miner;
+mod platform;
+mod update;
+
+use conf::{AddressCheck, GuiConf, MinerConf, PUBLIC_POOL};
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke, TextStyle, Vec2};
+use i18n::{LANGS, Tr};
+use miner::{LogBuf, Miner, StartError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use update::Notice;
+
+const GUI_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// Brand colours (CLAUDE.md, "Bränd")
+const COAL: Color32 = Color32::from_rgb(0x14, 0x16, 0x1A);
+const COAL_2: Color32 = Color32::from_rgb(0x1D, 0x20, 0x26);
+const COAL_3: Color32 = Color32::from_rgb(0x0E, 0x0F, 0x12);
+const SLATE: Color32 = Color32::from_rgb(0x2A, 0x2E, 0x35);
+const SNOW: Color32 = Color32::from_rgb(0xF2, 0xEF, 0xEA);
+const SNOW_DIM: Color32 = Color32::from_rgb(0xA9, 0xA4, 0x9C);
+const AMBER: Color32 = Color32::from_rgb(0xF5, 0xA5, 0x24);
+const GLOW: Color32 = Color32::from_rgb(0xFF, 0x6A, 0x2B);
+const FROST: Color32 = Color32::from_rgb(0x8F, 0xB8, 0xD8);
+const GOOD: Color32 = Color32::from_rgb(0x7F, 0xDC, 0xA4);
+
+const SITE: &str = "https://nember.org/";
+const GUIDE: &str = "https://nember.org/docs/mining/";
+const FAQ: &str = "https://nember.org/docs/faq/";
+const FAQ_SAFETY: &str = "https://nember.org/docs/faq/#safety";
+const EXPLORER: &str = "https://explorer.nember.org/";
+const DISCORD: &str = "https://discord.gg/vwwNrSMNVs";
+
+const MAX_RETRIES: u32 = 3;
+const RETRY_DELAY: Duration = Duration::from_secs(15);
+
+fn main() -> eframe::Result {
+    let autostart = std::env::args().any(|a| a == "--autostart");
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
+    let conf_dir = conf_dir(&exe_dir);
+    let mut gconf = conf::read_gui_conf(&conf_dir);
+    if gconf.language.is_empty() {
+        gconf.language = i18n::system_language();
+    }
+
+    let Some(single) = platform::single_instance() else {
+        platform::message(&Tr::load(&gconf.language, &exe_dir).t("already_running"));
+        return Ok(());
+    };
+
+    let icon = image::load_from_memory(include_bytes!("../assets/icon64.png")).ok().map(|i| {
+        let i = i.to_rgba8();
+        egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
+    });
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Nember Miner")
+        .with_inner_size([gconf.window_width.clamp(420.0, 1600.0), gconf.window_height.clamp(600.0, 1400.0)])
+        .with_min_inner_size([420.0, 600.0]);
+    if let Some(icon) = icon {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native("Nember Miner", options, Box::new(move |cc| Ok(Box::new(App::new(cc, exe_dir, conf_dir, gconf, autostart, single)))))
+}
+
+/// Settings go next to the program. If that folder cannot be written
+/// (for example Program Files), they go to the user's app data folder.
+fn conf_dir(exe_dir: &Path) -> PathBuf {
+    let probe = exe_dir.join(".nember-write-test");
+    if std::fs::write(&probe, b"").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return exe_dir.to_path_buf();
+    }
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| exe_dir.to_path_buf());
+    let d = base.join("Nember Miner");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum PoolChoice {
+    Public,
+    Own,
+}
+
+struct App {
+    exe_dir: PathBuf,
+    conf_dir: PathBuf,
+    tr: Tr,
+    gconf: GuiConf,
+    address: String,
+    pool_choice: PoolChoice,
+    own_pool: String,
+    worker: String,
+    load: u8,
+    saved_miner_conf: Option<MinerConf>,
+
+    miner: Option<Miner>,
+    log: Arc<Mutex<LogBuf>>,
+    want_running: bool,
+    retries: u32,
+    retry_at: Option<Instant>,
+    failed: bool,
+    start_error: Option<String>,
+    missing_exe: bool,
+    autostart_pending: bool,
+    /// Frames left until the window is minimized after `--autostart`
+    /// (a minimize sent before the window is shown is ignored by Windows).
+    minimize_in: u8,
+
+    miner_version: Option<String>,
+    notice: Arc<Mutex<Option<Notice>>>,
+    show_help: bool,
+    toast: Option<(String, bool, Instant)>,
+    logo: Option<egui::TextureHandle>,
+    autostart_on: bool,
+    _single: platform::Single,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext, exe_dir: PathBuf, conf_dir: PathBuf, gconf: GuiConf, autostart: bool, single: platform::Single) -> App {
+        setup_style(&cc.egui_ctx);
+        let tr = Tr::load(&gconf.language, &exe_dir);
+        let mc = conf::read_miner_conf(&conf_dir).or_else(|| conf::read_miner_conf(&exe_dir));
+        let mc_or_default = mc.clone().unwrap_or_default();
+        let (pool_choice, own_pool) = if mc_or_default.pool == PUBLIC_POOL || mc_or_default.pool.is_empty() {
+            (PoolChoice::Public, gconf.custom_pool.clone())
+        } else {
+            (PoolChoice::Own, mc_or_default.pool.clone())
+        };
+        let logo = image::load_from_memory(include_bytes!("../assets/coin64.png")).ok().map(|i| {
+            let i = i.to_rgba8();
+            let size = [i.width() as usize, i.height() as usize];
+            cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, i.as_raw()), egui::TextureOptions::LINEAR)
+        });
+        let miner_version = miner::miner_version(&exe_dir);
+        let notice = Arc::new(Mutex::new(None));
+        {
+            let notice = notice.clone();
+            let ctx = cc.egui_ctx.clone();
+            let mv = miner_version.clone();
+            std::thread::spawn(move || {
+                loop {
+                    if let Some(f) = update::fetch(GUI_VERSION) {
+                        *notice.lock().unwrap() = Some(update::decide(&f, GUI_VERSION, mv.as_deref()));
+                        ctx.request_repaint();
+                    }
+                    std::thread::sleep(Duration::from_secs(24 * 3600));
+                }
+            });
+        }
+        App {
+            missing_exe: !exe_dir.join(miner::MINER_EXE).is_file(),
+            exe_dir,
+            conf_dir,
+            tr,
+            address: mc_or_default.address.clone(),
+            pool_choice,
+            own_pool,
+            worker: mc_or_default.worker.clone(),
+            load: mc_or_default.load,
+            saved_miner_conf: mc,
+            gconf,
+            miner: None,
+            log: Arc::new(Mutex::new(LogBuf::default())),
+            want_running: false,
+            retries: 0,
+            retry_at: None,
+            failed: false,
+            start_error: None,
+            autostart_pending: autostart,
+            minimize_in: if autostart { 3 } else { 0 },
+            miner_version,
+            notice,
+            show_help: false,
+            toast: None,
+            logo,
+            autostart_on: platform::autostart_enabled(),
+            _single: single,
+        }
+    }
+
+    fn pool_text(&self) -> String {
+        match self.pool_choice {
+            PoolChoice::Public => PUBLIC_POOL.to_string(),
+            PoolChoice::Own => self.own_pool.clone(),
+        }
+    }
+
+    /// The settings as they would be saved, or None while something is not valid.
+    fn valid_conf(&self) -> Option<MinerConf> {
+        let address = match conf::check_address(&self.address) {
+            AddressCheck::Mainnet(a) => a,
+            AddressCheck::Testnet(a) if self.pool_choice == PoolChoice::Own => a,
+            _ => return None,
+        };
+        let pool = conf::check_pool(&self.pool_text())?;
+        Some(MinerConf { address, pool, worker: conf::check_worker(&self.worker), load: self.load })
+    }
+
+    fn save_miner_conf(&mut self) {
+        let Some(c) = self.valid_conf() else { return };
+        if self.saved_miner_conf.as_ref() == Some(&c) {
+            return;
+        }
+        match conf::write_miner_conf(&self.conf_dir, &c) {
+            Ok(()) => {
+                self.saved_miner_conf = Some(c);
+                self.toast(self.tr.t("settings_saved"), false);
+            }
+            Err(e) => self.toast(self.tr.f("settings_not_saved", &[("error", &e.to_string())]), true),
+        }
+    }
+
+    fn save_gui_conf(&mut self) {
+        if let Err(e) = conf::write_gui_conf(&self.conf_dir, &self.gconf) {
+            self.toast(self.tr.f("settings_not_saved", &[("error", &e.to_string())]), true);
+        }
+    }
+
+    fn toast(&mut self, text: String, bad: bool) {
+        self.toast = Some((text, bad, Instant::now()));
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.valid_conf() else { return };
+        self.save_miner_conf();
+        self.start_error = None;
+        self.failed = false;
+        self.missing_exe = false;
+        {
+            let mut log = self.log.lock().unwrap();
+            log.hint = None;
+            log.push(format!("--- Nember Miner GUI {GUI_VERSION}: start ---"));
+        }
+        let port = Miner::api_port();
+        let args = conf::miner_args(&c, port, self.gconf.classic_window);
+        let ctx2 = ctx.clone();
+        match Miner::start(&self.exe_dir, &args, port, self.gconf.classic_window, self.log.clone(), move || ctx2.request_repaint()) {
+            Ok(m) => {
+                self.miner = Some(m);
+                self.want_running = true;
+                self.retry_at = None;
+            }
+            Err(StartError::MissingExe) => {
+                self.missing_exe = true;
+                self.want_running = false;
+            }
+            Err(StartError::Spawn(e)) => {
+                self.start_error = Some(self.tr.f("hint_start_failed", &[("error", &e)]));
+                self.want_running = false;
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        self.want_running = false;
+        self.retry_at = None;
+        self.retries = 0;
+        self.failed = false;
+        if let Some(m) = self.miner.take() {
+            m.stop();
+            self.log.lock().unwrap().push("--- stopped ---".into());
+        }
+    }
+
+    /// Notices when the miner stopped by itself and tries again a few times.
+    fn watch(&mut self, ctx: &egui::Context) {
+        if let Some(m) = &mut self.miner {
+            if let Some(code) = m.exited() {
+                let ran = m.started.elapsed();
+                self.miner = None;
+                self.log.lock().unwrap().push(format!("--- the miner stopped (exit code {code}) ---"));
+                if ran > Duration::from_secs(600) {
+                    self.retries = 0;
+                }
+                let fatal = self.log.lock().unwrap().hint.is_some_and(|h| h.fatal());
+                if self.want_running && !fatal && self.retries < MAX_RETRIES {
+                    self.retries += 1;
+                    self.retry_at = Some(Instant::now() + RETRY_DELAY);
+                } else {
+                    self.want_running = false;
+                    self.failed = true;
+                }
+            }
+        }
+        if let Some(t) = self.retry_at {
+            if Instant::now() >= t && self.want_running {
+                self.retry_at = None;
+                self.start(ctx);
+            }
+        }
+        if self.autostart_pending {
+            self.autostart_pending = false;
+            if self.valid_conf().is_some() {
+                self.start(ctx);
+            }
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.miner.is_some() || self.retry_at.is_some()
+    }
+}
+
+fn setup_style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("inter".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/Inter-Regular.ttf"))));
+    fonts.font_data.insert("inter-medium".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/Inter-Medium.ttf"))));
+    fonts.font_data.insert("head".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/SpaceGrotesk-Medium.ttf"))));
+    fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
+    let mut medium = vec!["inter-medium".to_string()];
+    medium.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
+    fonts.families.insert(FontFamily::Name("medium".into()), medium);
+    let mut head = vec!["head".to_string()];
+    head.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
+    fonts.families.insert(FontFamily::Name("head".into()), head);
+    ctx.set_fonts(fonts);
+
+    ctx.all_styles_mut(|s| {
+        s.text_styles = [
+            (TextStyle::Small, FontId::proportional(12.0)),
+            (TextStyle::Body, FontId::proportional(14.0)),
+            (TextStyle::Button, FontId::proportional(14.0)),
+            (TextStyle::Heading, FontId::new(19.0, FontFamily::Name("head".into()))),
+            (TextStyle::Monospace, FontId::monospace(12.0)),
+        ]
+        .into();
+        s.spacing.item_spacing = Vec2::new(8.0, 8.0);
+        s.spacing.button_padding = Vec2::new(10.0, 5.0);
+        s.spacing.interact_size.y = 30.0;
+        s.spacing.slider_width = 300.0;
+        let v = &mut s.visuals;
+        *v = egui::Visuals::dark();
+        v.panel_fill = COAL;
+        v.window_fill = COAL;
+        v.extreme_bg_color = COAL_2;
+        v.faint_bg_color = COAL_2;
+        v.override_text_color = Some(SNOW);
+        v.hyperlink_color = FROST;
+        v.selection.bg_fill = AMBER.linear_multiply(0.45);
+        v.selection.stroke = Stroke::new(1.0, AMBER);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, SLATE);
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, SNOW);
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+            w.corner_radius = CornerRadius::same(6);
+            w.fg_stroke = Stroke::new(1.0, SNOW);
+        }
+        v.widgets.inactive.bg_fill = COAL_2;
+        v.widgets.inactive.weak_bg_fill = COAL_2;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, SLATE);
+        v.widgets.hovered.bg_fill = SLATE;
+        v.widgets.hovered.weak_bg_fill = SLATE;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, AMBER.linear_multiply(0.6));
+        v.widgets.active.bg_fill = SLATE;
+        v.widgets.active.weak_bg_fill = SLATE;
+        v.widgets.active.bg_stroke = Stroke::new(1.0, AMBER);
+        v.text_edit_bg_color = Some(COAL_2);
+    });
+}
+
+fn format_hashrate(h: f64) -> String {
+    if h >= 1e9 {
+        format!("{:.2} GH/s", h / 1e9)
+    } else if h >= 1e6 {
+        format!("{:.2} MH/s", h / 1e6)
+    } else if h >= 1e3 {
+        format!("{:.1} kH/s", h / 1e3)
+    } else {
+        format!("{h:.0} H/s")
+    }
+}
+
+/// "NVIDIA GeForce RTX 3050 8.00 GB" → "RTX 3050".
+fn short_gpu(name: &str) -> String {
+    let mut words: Vec<&str> = name.split_whitespace().filter(|w| !matches!(*w, "NVIDIA" | "GeForce" | "AMD" | "Radeon(TM)" | "Radeon")).collect();
+    if words.len() >= 2 && words[words.len() - 1] == "GB" {
+        words.truncate(words.len() - 2);
+    }
+    let s = words.join(" ");
+    if s.is_empty() { name.to_string() } else { s }
+}
+
+fn section(ui: &mut egui::Ui, fill: Color32, stroke: Color32, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        });
+}
+
+fn metric(ui: &mut egui::Ui, label: &str, value: &str, tip: Option<&str>) {
+    let r = egui::Frame::new().fill(COAL_2).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(label).small().color(SNOW_DIM));
+        ui.label(RichText::new(value).size(16.0).family(FontFamily::Name("medium".into())));
+    });
+    if let Some(t) = tip {
+        r.response.on_hover_text(t);
+    }
+}
+
+impl eframe::App for App {
+    /// Runs also while the window is minimized (then nothing is drawn):
+    /// keeps an eye on the miner and asks to run again once a second while it works.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.minimize_in > 0 {
+            self.minimize_in -= 1;
+            if self.minimize_in == 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        self.watch(ctx);
+        if self.running() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
+        if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+            self.gconf.window_width = r.width();
+            self.gconf.window_height = r.height();
+        }
+        // The texts are taken out for this frame so the panels below can change the
+        // other settings freely; they are put back before anything is saved.
+        let mut tr_owned = std::mem::take(&mut self.tr);
+        let tr = &tr_owned;
+        let running = self.running();
+        let stats = self.miner.as_ref().and_then(|m| m.stats.lock().unwrap().clone());
+        let mut hint = self.log.lock().unwrap().hint;
+        // The miner reports a pause for lack of memory through its API (libethcore/Miner.cpp).
+        if hint.is_none() && stats.as_ref().is_some_and(|s| s.devices.iter().any(|d| d.paused.as_deref().is_some_and(|r| r.to_ascii_lowercase().contains("memory")))) {
+            hint = Some(miner::Hint::Memory);
+        }
+
+        // ---------------------------------------------------------------- header
+        let mut lang_changed = None;
+        egui::Panel::top("header").frame(egui::Frame::new().fill(COAL).inner_margin(Margin::symmetric(14, 10)).stroke(Stroke::new(1.0, SLATE))).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(t) = &self.logo {
+                    ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(28.0)));
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new("Nember Miner").heading());
+                    let mv = self.miner_version.clone().unwrap_or_else(|| tr.t("miner_missing"));
+                    ui.label(RichText::new(format!("GUI {GUI_VERSION} · nember-miner {mv}")).small().color(SNOW_DIM));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let help = ui.selectable_label(self.show_help, RichText::new(format!("?  {}", tr.t("help"))));
+                    if help.clicked() {
+                        self.show_help = !self.show_help;
+                    }
+                    let cur = LANGS.iter().find(|l| l.code == tr.code).unwrap_or(&LANGS[0]);
+                    let lang_combo = egui::ComboBox::from_id_salt("lang").selected_text(cur.name).width(112.0).show_ui(ui, |ui| {
+                        for l in LANGS {
+                            let label = if l.reviewed { l.name.to_string() } else { format!("{} ({})", l.name, tr.t("beta")) };
+                            if ui.selectable_label(l.code == tr.code, label).clicked() && l.code != tr.code {
+                                lang_changed = Some(l.code);
+                            }
+                        }
+                    });
+                    // Screen readers: say what this menu is, in English and the current language.
+                    let name = if tr.code == "en" { "Language".to_string() } else { format!("Language / {}", cur.name) };
+                    ui.ctx().accesskit_node_builder(lang_combo.response.id, |n| n.set_label(name));
+                });
+            });
+        });
+        if let Some(code) = lang_changed {
+            tr_owned = Tr::load(code, &self.exe_dir);
+            self.gconf.language = code.to_string();
+        }
+        let tr = &tr_owned;
+
+        // ---------------------------------------------------------------- update notice
+        let notice = self.notice.lock().unwrap().clone();
+        if let Some(n) = &notice {
+            let (text, url, fill, fg) = match n {
+                Notice::UpToDate => (None, None, COAL, SNOW_DIM),
+                Notice::New { version, url } => (Some(tr.f("update_new", &[("version", version)])), Some(url.clone()), Color32::from_rgb(0x2A, 0x23, 0x12), AMBER),
+                Notice::Important { version, url, note } => {
+                    let note = if note.is_empty() { tr.t("update_important_default") } else { note.clone() };
+                    (Some(tr.f("update_important", &[("version", version), ("note", &note)])), Some(url.clone()), Color32::from_rgb(0x3A, 0x1A, 0x10), GLOW)
+                }
+            };
+            if let (Some(text), Some(url)) = (text, url) {
+                egui::Panel::top("update").frame(egui::Frame::new().fill(fill).inner_margin(Margin::symmetric(14, 7))).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(text).color(fg));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(egui::Button::new(RichText::new(tr.t("download")).color(COAL)).fill(fg)).clicked() {
+                                platform::open_url(&url);
+                            }
+                        });
+                    });
+                });
+            }
+        }
+
+        // ---------------------------------------------------------------- help
+        let mut copy_log = false;
+        if self.show_help {
+            egui::Panel::top("help").frame(egui::Frame::new().fill(COAL_2).inner_margin(Margin::symmetric(14, 10)).stroke(Stroke::new(1.0, SLATE))).show(ui, |ui| {
+                ui.label(RichText::new(tr.t("help_title")).family(FontFamily::Name("medium".into())).size(15.0));
+                for k in ["help_1", "help_2", "help_3"] {
+                    ui.label(tr.t(k));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.link(tr.t("help_guide")).clicked() {
+                        platform::open_url(GUIDE);
+                    }
+                    ui.label("·");
+                    if ui.link(tr.t("help_faq")).clicked() {
+                        platform::open_url(FAQ);
+                    }
+                    ui.label("·");
+                    if ui.link(tr.t("help_discord")).clicked() {
+                        platform::open_url(DISCORD);
+                    }
+                    ui.label("·");
+                    if ui.link(tr.t("help_copy_log")).clicked() {
+                        copy_log = true;
+                    }
+                });
+                ui.label(RichText::new(tr.t("help_safety")).small().color(AMBER));
+                ui.label(RichText::new(tr.t("help_risk")).small().color(SNOW_DIM));
+            });
+        }
+
+        // ---------------------------------------------------------------- footer
+        let explorer = match conf::check_address(&self.address) {
+            AddressCheck::Mainnet(a) => format!("{EXPLORER}address/{a}"),
+            _ => EXPLORER.to_string(),
+        };
+        // Footer: a hairline on top only (no box), small links split by dim dots,
+        // and on the right either a short notice ("Settings saved") or the licence.
+        egui::Panel::bottom("footer").frame(egui::Frame::new().fill(COAL).inner_margin(Margin { left: 16, right: 16, top: 11, bottom: 12 })).show(ui, |ui| {
+            let top = ui.max_rect().top() - 11.0;
+            ui.painter().hline(ui.max_rect().x_range().expand(16.0), top, Stroke::new(1.0, SLATE));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                let links = [("nember.org".to_string(), SITE), (tr.t("link_explorer").to_string(), explorer.as_str()), (tr.t("link_guide").to_string(), GUIDE)];
+                for (i, (text, url)) in links.iter().enumerate() {
+                    if i > 0 {
+                        ui.label(RichText::new("·").small().color(SLATE.gamma_multiply(1.8)));
+                    }
+                    if ui.link(RichText::new(text.as_str()).small().color(FROST)).clicked() {
+                        platform::open_url(url);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    match &self.toast {
+                        Some((text, bad, at)) if at.elapsed() < Duration::from_secs(4) => {
+                            ui.label(RichText::new(text).small().color(if *bad { GLOW } else { GOOD }));
+                        }
+                        _ => {
+                            ui.label(RichText::new("Open source · MIT").small().color(SNOW_DIM.gamma_multiply(0.8)));
+                        }
+                    }
+                });
+            });
+        });
+
+        // ---------------------------------------------------------------- main
+        let mut do_start = false;
+        let mut do_stop = false;
+        let mut settings_changed = false;
+        let mut gui_changed = false;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(COAL).inner_margin(Margin::symmetric(16, 12))).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.add_enabled_ui(!running, |ui| {
+                    // address
+                    let addr_label = ui.label(RichText::new(tr.t("address_label")).color(SNOW_DIM)).id;
+                    let check = conf::check_address(&self.address);
+                    ui.horizontal(|ui| {
+                        let w = ui.available_width() - 80.0;
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.address).hint_text(tr.t("address_hint")).font(TextStyle::Monospace).desired_width(w).char_limit(64)).labelled_by(addr_label);
+                        if r.changed() {
+                            settings_changed = true;
+                        }
+                        if matches!(check, AddressCheck::Mainnet(_)) || (matches!(check, AddressCheck::Testnet(_)) && self.pool_choice == PoolChoice::Own) {
+                            ui.label(RichText::new(tr.t("address_ok")).color(GOOD));
+                        }
+                    });
+                    let msg = match check {
+                        AddressCheck::Typo => Some(tr.t("address_typo")),
+                        AddressCheck::NotAnAddress => Some(tr.t("address_bad")),
+                        AddressCheck::Testnet(_) if self.pool_choice == PoolChoice::Public => Some(tr.t("address_testnet")),
+                        _ => None,
+                    };
+                    if let Some(m) = msg {
+                        ui.label(RichText::new(m).small().color(GLOW));
+                    }
+                    ui.add_space(4.0);
+
+                    // pool and computer name: two columns, labels left-aligned (no stretched letters)
+                    let half = (ui.available_width() - 8.0) / 2.0;
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(Vec2::new(half, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.set_width(half);
+                            let pool_label = ui.add(egui::Label::new(RichText::new(tr.t("pool_label")).color(SNOW_DIM)).wrap()).id;
+                            let sel = match self.pool_choice {
+                                PoolChoice::Public => "pool.nember.org".to_string(),
+                                PoolChoice::Own => tr.t("pool_own"),
+                            };
+                            let pool_combo = egui::ComboBox::from_id_salt("pool").selected_text(sel).width(half).show_ui(ui, |ui| {
+                                if ui.selectable_value(&mut self.pool_choice, PoolChoice::Public, tr.t("pool_public")).changed() {
+                                    settings_changed = true;
+                                }
+                                if ui.selectable_value(&mut self.pool_choice, PoolChoice::Own, tr.t("pool_own")).changed() {
+                                    settings_changed = true;
+                                }
+                            });
+                            let _ = pool_combo.response.labelled_by(pool_label);
+                        });
+                        ui.allocate_ui_with_layout(Vec2::new(half, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.set_width(half);
+                            let worker_label = ui.add(egui::Label::new(RichText::new(tr.t("worker_label")).color(SNOW_DIM)).wrap()).id;
+                            if ui.add(egui::TextEdit::singleline(&mut self.worker).hint_text("livingroom").desired_width(half).char_limit(32)).labelled_by(worker_label).changed() {
+                                settings_changed = true;
+                            }
+                        });
+                    });
+                    if self.pool_choice == PoolChoice::Own {
+                        if ui.add(egui::TextEdit::singleline(&mut self.own_pool).hint_text(tr.t("pool_own_hint")).desired_width(f32::INFINITY)).changed() {
+                            settings_changed = true;
+                            gui_changed = true;
+                        }
+                        if conf::check_pool(&self.own_pool).is_none() {
+                            ui.label(RichText::new(tr.t("pool_bad")).small().color(GLOW));
+                        }
+                    }
+                    if !self.worker.is_empty() && conf::check_worker(&self.worker).is_empty() {
+                        ui.label(RichText::new("A–Z, 0–9, _ -").small().color(GLOW));
+                    }
+                    ui.add_space(4.0);
+
+                    // GPU load
+                    let load_label = ui.label(RichText::new(tr.f("load_label", &[("load", &self.load.to_string())])).color(SNOW_DIM)).id;
+                    ui.spacing_mut().slider_width = ui.available_width();
+                    let slider = egui::Slider::new(&mut self.load, 10..=100).step_by(5.0).show_value(false).trailing_fill(true);
+                    let r = ui.add(slider).labelled_by(load_label);
+                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                        settings_changed = true;
+                    }
+                    ui.label(RichText::new(tr.t("load_hint")).small().color(SNOW_DIM));
+                });
+                if running {
+                    ui.label(RichText::new(tr.t("locked_while_mining")).small().color(SNOW_DIM));
+                }
+                ui.add_space(6.0);
+
+                // Start / Stop
+                let can_start = self.valid_conf().is_some();
+                let (label, fill, fg) = if running { (tr.t("stop"), Color32::TRANSPARENT, SNOW) } else { (tr.t("start"), AMBER, COAL) };
+                let text = RichText::new(label).size(16.0).family(FontFamily::Name("medium".into())).color(fg);
+                let btn = egui::Button::new((egui::Atom::grow(), text, egui::Atom::grow()))
+                    .fill(if !running && !can_start { AMBER.linear_multiply(0.35) } else { fill })
+                    .stroke(if running { Stroke::new(1.0, SLATE) } else { Stroke::NONE })
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(Vec2::new(ui.available_width(), 46.0));
+                let r = ui.add(btn);
+                if r.clicked() {
+                    if running {
+                        do_stop = true;
+                    } else if can_start {
+                        do_start = true;
+                    }
+                }
+                ui.add_space(4.0);
+
+                // status
+                section(ui, COAL, SLATE, |ui| {
+                    let (dot, text) = status_line(self, tr, stats.as_ref());
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 4.5, dot);
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                    if let (Some(s), true) = (&stats, self.miner.is_some()) {
+                        let t = s.runtime_s / 60;
+                        let time = if t >= 60 { tr.f("time_hm", &[("h", &(t / 60).to_string()), ("m", &(t % 60).to_string())]) } else { tr.f("time_m", &[("m", &t.to_string())]) };
+                        ui.label(RichText::new(tr.f("running_for", &[("time", &time)])).small().color(SNOW_DIM));
+                    }
+                    let dash = "–".to_string();
+                    let (speed, card_name, card_val, shares) = match &stats {
+                        Some(s) if self.miner.is_some() => {
+                            let d = s.devices.first();
+                            let name = if s.devices.len() > 1 { format!("{} × GPU", s.devices.len()) } else { d.map(|d| short_gpu(&d.name)).unwrap_or_else(|| tr.t("card")) };
+                            let val = d.map(|d| if d.power_w > 0.0 { format!("{} °C · {:.0} W", d.temp_c, d.power_w) } else { format!("{} °C", d.temp_c) }).unwrap_or(dash.clone());
+                            let speed = if s.hashrate > 0.0 { format_hashrate(s.hashrate) } else { dash.clone() };
+                            (speed, name, val, format!("{} / {}", s.accepted, s.rejected))
+                        }
+                        _ => (dash.clone(), tr.t("card"), dash.clone(), dash.clone()),
+                    };
+                    ui.columns(3, |c| {
+                        metric(&mut c[0], &tr.t("speed"), &speed, None);
+                        metric(&mut c[1], &card_name, &card_val, None);
+                        metric(&mut c[2], &tr.t("shares"), &shares, Some(&tr.t("shares_tip")));
+                    });
+                    if let Some(s) = &stats {
+                        if s.devices.len() > 1 && self.miner.is_some() {
+                            for d in &s.devices {
+                                ui.label(RichText::new(format!("{}  ·  {}  ·  {} °C  ·  {:.0} W", short_gpu(&d.name), format_hashrate(d.hashrate), d.temp_c, d.power_w)).small().color(SNOW_DIM));
+                            }
+                        }
+                    }
+                });
+
+                // hints and errors
+                let mut hint_text = None;
+                if self.missing_exe {
+                    hint_text = Some(tr.t("hint_missing_exe"));
+                } else if let Some(e) = &self.start_error {
+                    hint_text = Some(e.clone());
+                } else if let Some(h) = hint {
+                    // cleared at every start, so a hint here belongs to this run
+                    hint_text = Some(tr.t(h.key()));
+                }
+                if let Some(t) = hint_text {
+                    section(ui, Color32::from_rgb(0x2A, 0x18, 0x10), GLOW.linear_multiply(0.5), |ui| {
+                        ui.label(RichText::new(t).color(SNOW));
+                        ui.horizontal(|ui| {
+                            if ui.link(tr.t("hint_open_faq")).clicked() {
+                                platform::open_url(if self.missing_exe { FAQ_SAFETY } else { FAQ });
+                            }
+                            ui.label("·");
+                            if ui.link(tr.t("help_discord")).clicked() {
+                                platform::open_url(DISCORD);
+                            }
+                        });
+                    });
+                }
+
+                // details
+                ui.horizontal_wrapped(|ui| {
+                    let label = if self.gconf.show_details { tr.t("hide_details") } else { tr.t("show_details") };
+                    if ui.button(label).clicked() {
+                        self.gconf.show_details = !self.gconf.show_details;
+                        gui_changed = true;
+                    }
+                    if ui.button(tr.t("copy_log")).clicked() {
+                        copy_log = true;
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(!running, |ui| {
+                        if ui.checkbox(&mut self.gconf.classic_window, tr.t("classic_window")).on_hover_text(tr.t("classic_window_tip")).changed() {
+                            gui_changed = true;
+                        }
+                    });
+                    if platform::AUTOSTART_SUPPORTED {
+                        let mut on = self.autostart_on;
+                        if ui.checkbox(&mut on, tr.t("start_with_windows")).changed() && platform::set_autostart(on) {
+                            self.autostart_on = on;
+                            self.gconf.start_with_windows = on;
+                            gui_changed = true;
+                        }
+                    }
+                });
+                if self.gconf.show_details {
+                    let classic = self.miner.as_ref().is_some_and(|m| m.classic);
+                    egui::Frame::new().fill(COAL_3).stroke(Stroke::new(1.0, SLATE)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let log = self.log.lock().unwrap();
+                        if classic {
+                            ui.label(RichText::new(tr.t("log_in_classic")).small().color(SNOW_DIM));
+                        } else if log.lines.is_empty() {
+                            ui.label(RichText::new(tr.t("log_empty")).small().color(SNOW_DIM));
+                        } else {
+                            let row_h = ui.text_style_height(&TextStyle::Monospace);
+                            egui::ScrollArea::both().max_height(220.0).stick_to_bottom(true).auto_shrink([false, true]).show_rows(ui, row_h, log.lines.len(), |ui, range| {
+                                for line in log.lines.range(range) {
+                                    let l = line.to_ascii_lowercase();
+                                    let color = if l.contains("accepted") {
+                                        GOOD
+                                    } else if l.contains("rejected") || l.contains("error") || l.starts_with(" x ") {
+                                        GLOW
+                                    } else {
+                                        Color32::from_rgb(0xB8, 0xB3, 0xAA)
+                                    };
+                                    ui.add(egui::Label::new(RichText::new(line).monospace().color(color)).wrap_mode(egui::TextWrapMode::Extend));
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+        });
+
+        self.tr = tr_owned;
+        if lang_changed.is_some() {
+            self.save_gui_conf();
+        }
+        if copy_log {
+            let addr = self.valid_conf().map(|c| c.address).unwrap_or_else(|| self.address.trim().to_string());
+            let text = self.log.lock().unwrap().export(&addr);
+            ctx.copy_text(text);
+            self.toast(self.tr.t("log_copied"), false);
+        }
+        if settings_changed {
+            self.save_miner_conf();
+        }
+        if gui_changed {
+            self.gconf.custom_pool = self.own_pool.clone();
+            self.save_gui_conf();
+        }
+        if do_stop {
+            self.stop();
+        }
+        if do_start {
+            self.start(ctx);
+        }
+
+        // Redraw only when needed. While mining, `logic` asks once a second (the clock);
+        // new log lines and status changes ask on their own; a message fades after 4 s.
+        if self.toast.as_ref().is_some_and(|t| t.2.elapsed() < Duration::from_secs(5)) {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop();
+        let _ = conf::write_gui_conf(&self.conf_dir, &self.gconf);
+    }
+}
+
+fn status_line(app: &App, tr: &Tr, stats: Option<&miner::Stats>) -> (Color32, String) {
+    if let Some(t) = app.retry_at {
+        let secs = t.saturating_duration_since(Instant::now()).as_secs().to_string();
+        return (AMBER, tr.f("state_retry", &[("seconds", &secs), ("try", &app.retries.to_string()), ("max", &MAX_RETRIES.to_string())]));
+    }
+    let Some(m) = &app.miner else {
+        return if app.failed { (GLOW, tr.t("state_failed")) } else { (Color32::from_gray(90), tr.t("state_stopped")) };
+    };
+    if m.classic && stats.is_none() {
+        return (GOOD, tr.t("state_classic"));
+    }
+    match stats {
+        None => (AMBER, tr.t("state_starting")),
+        Some(s) if !s.connected => (AMBER, tr.t("state_connecting")),
+        Some(s) => {
+            if let Some(reason) = s.devices.iter().find_map(|d| d.paused.clone()) {
+                (AMBER, tr.f("state_paused", &[("reason", &reason)]))
+            } else if s.hashrate <= 0.0 {
+                (AMBER, tr.t("state_dag"))
+            } else if m.classic {
+                (GOOD, tr.t("state_classic"))
+            } else {
+                (GOOD, tr.t("state_mining"))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashrate_and_gpu_names() {
+        assert_eq!(format_hashrate(7_113_488.0), "7.11 MH/s");
+        assert_eq!(format_hashrate(950.0), "950 H/s");
+        assert_eq!(format_hashrate(1_250_000_000.0), "1.25 GH/s");
+        assert_eq!(short_gpu("NVIDIA GeForce RTX 3050 8.00 GB"), "RTX 3050");
+        assert_eq!(short_gpu("NVIDIA GeForce GTX 1060 6GB 6.00 GB"), "GTX 1060 6GB");
+        assert_eq!(short_gpu("AMD Radeon RX 580 Series 8.00 GB"), "RX 580 Series");
+    }
+}
