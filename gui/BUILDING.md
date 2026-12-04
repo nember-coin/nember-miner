@@ -252,8 +252,25 @@ together with code signing: load flags that search only `System32`.
 
 ## Release
 
-The launcher is a separate download, `nember-miner-gui-X-windows-x64.zip`
-(`Nember Miner GUI.exe`, `nember-miner.exe`, its DLLs, `start-mining.bat` and
-`package/README.txt`, which says which file to open), so the
-classic package does not change. Each release lists its SHA256. Before a
-release the `.exe` is checked on VirusTotal.
+The launcher is a separate download, `nember-miner-gui-<version>-windows-x64.zip`
+(`Nember Miner GUI.exe`, `nember-miner.exe`, its DLLs, `start-mining.bat`,
+`package/README.txt`, which says which file to open, and
+`THIRD-PARTY-LICENSES.txt`), so the classic package does not change. Each
+release lists its SHA256. Before a release the `.exe` is checked on VirusTotal.
+
+The miner, its DLLs and licences are taken unchanged from the official miner
+release zip, so they are byte for byte the files on that release page:
+
+```sh
+./build.sh windows      # dist/Nember Miner GUI.exe
+./build.sh licenses     # dist/THIRD-PARTY-LICENSES.txt
+```
+```powershell
+powershell -File package\make-package.ps1 -MinerZip <nember-miner-...-windows-x64-cuda12.8.zip>
+```
+
+`THIRD-PARTY-LICENSES.txt` holds the licence of every Rust library in the
+`.exe` (made by cargo-about 0.9.3 from `Cargo.lock`; `about.toml` lists the
+licences allowed, all permissive, and the build fails on any other), the two
+fonts in `assets/`, and the MinGW-w64 runtime (winpthreads, C startup code)
+that the Windows build links in statically.
