@@ -1,4 +1,5 @@
 #include <kawpowminer/buildinfo.h>
+#include <kawpowminer/nember_version.h>
 #include <libdevcore/Log.h>
 #include <ethash/ethash.hpp>
 #include <libpoolprotocols/stratum/arith_uint256.h>
@@ -6,10 +7,7 @@
 
 #include "EthStratumClient.h"
 
-#ifdef _WIN32
-// Needed for certificates validation on TLS connections
-#include <wincrypt.h>
-#endif
+#include <libpoolprotocols/TlsUtil.h>
 
 using boost::asio::ip::tcp;
 
@@ -60,45 +58,16 @@ void EthStratumClient::init_socket()
             m_securesocket->set_verify_callback(
                 make_verbose_verification(boost::asio::ssl::rfc2818_verification(m_conn->Host())));
         }
-#ifdef _WIN32
-        HCERTSTORE hStore = CertOpenSystemStore(0, "ROOT");
-        if (hStore == nullptr)
+        if (!dev::loadRootCertificates(ctx))
         {
-            return;
-        }
-
-        X509_STORE* store = X509_STORE_new();
-        PCCERT_CONTEXT pContext = nullptr;
-        while ((pContext = CertEnumCertificatesInStore(hStore, pContext)) != nullptr)
-        {
-            X509* x509 = d2i_X509(
-                nullptr, (const unsigned char**)&pContext->pbCertEncoded, pContext->cbCertEncoded);
-            if (x509 != nullptr)
-            {
-                X509_STORE_add_cert(store, x509);
-                X509_free(x509);
-            }
-        }
-
-        CertFreeCertificateContext(pContext);
-        CertCloseStore(hStore, 0);
-
-        SSL_CTX_set_cert_store(ctx.native_handle(), store);
-#else
-        char* certPath = getenv("SSL_CERT_FILE");
-        try
-        {
-            ctx.load_verify_file(certPath ? certPath : "/etc/ssl/certs/ca-certificates.crt");
-        }
-        catch (...)
-        {
-            cwarn << "Failed to load ca certificates. Either the file "
-                     "'/etc/ssl/certs/ca-certificates.crt' does not exist";
+            cwarn << "Failed to load root CA certificates.";
+#ifndef _WIN32
+            cwarn << "Either the file '/etc/ssl/certs/ca-certificates.crt' does not exist";
             cwarn << "or the environment variable SSL_CERT_FILE is set to an invalid or "
                      "inaccessible file.";
+#endif
             cwarn << "It is possible that certificate verification can fail.";
         }
-#endif
     }
     else
     {
@@ -516,6 +485,7 @@ void EthStratumClient::connect_handler(const boost::system::error_code& ec)
         m_securesocket->lowest_layer().set_option(boost::asio::socket_base::keep_alive(true));
         m_securesocket->lowest_layer().set_option(tcp::no_delay(true));
 
+        dev::setTlsServerName(m_securesocket->native_handle(), m_conn->Host());
         m_securesocket->handshake(boost::asio::ssl::stream_base::client, hec);
 
         if (hec)
@@ -541,7 +511,7 @@ void EthStratumClient::connect_handler(const boost::system::error_code& ec)
 #endif
                 cwarn << "* Double check hostname in the -P argument.";
                 cwarn << "* Disable certificate verification all-together via environment "
-                         "variable. See kawpowminer --help for info about environment variables";
+                         "variable. See nember-miner -H env for info about environment variables";
                 cwarn << "If you do the latter please be advised you might expose yourself to the "
                          "risk of seeing your shares stolen";
             }
@@ -600,7 +570,7 @@ void EthStratumClient::connect_handler(const boost::system::error_code& ec)
     case EthStratumClient::STRATUM:
 
         jReq["jsonrpc"] = "2.0";
-        jReq["params"].append(std::string(kawpowminer_get_buildinfo()->project_name) + "/" + std::string(kawpowminer_get_buildinfo()->project_version));
+        jReq["params"].append(NEMBER_DISPLAY_NAME "/" NEMBER_VERSION);
 
         break;
 
@@ -617,7 +587,7 @@ void EthStratumClient::connect_handler(const boost::system::error_code& ec)
 
     case EthStratumClient::ETHEREUMSTRATUM:
 
-        jReq["params"].append(kawpowminer_get_buildinfo()->project_name_with_version);
+        jReq["params"].append(NEMBER_DISPLAY_NAME "/" NEMBER_VERSION);
         jReq["params"].append("EthereumStratum/1.0.0");
 
         break;
@@ -626,7 +596,7 @@ void EthStratumClient::connect_handler(const boost::system::error_code& ec)
 
         jReq["method"] = "mining.hello";
         Json::Value jPrm;
-        jPrm["agent"] = kawpowminer_get_buildinfo()->project_name_with_version;
+        jPrm["agent"] = NEMBER_DISPLAY_NAME "/" NEMBER_VERSION;
         jPrm["host"] = m_conn->Host();
         jPrm["port"] = toCompactHex((uint32_t)m_conn->Port(), HexPrefix::DontAdd);
         jPrm["proto"] = "EthereumStratum/2.0.0";
@@ -1583,7 +1553,7 @@ void EthStratumClient::processResponse(Json::Value& responseObject)
         else if (_method == "client.get_version")
         {
             jReq["id"] = _id;
-            jReq["result"] = kawpowminer_get_buildinfo()->project_name_with_version;
+            jReq["result"] = NEMBER_DISPLAY_NAME "/" NEMBER_VERSION;
 
             if (_rpcVer == 1)
             {

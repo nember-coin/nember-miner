@@ -13,8 +13,50 @@ NVIDIA cards mine through CUDA, AMD cards through OpenCL (beta).
 > **Experimental software.** Nember is new, and any coin it produces may be
 > worth nothing.
 
+> **New name from 1.2.7:** the program is now `nember-miner` (`nember-miner.exe`
+> on Windows) instead of `kawpowminer(.exe)`, and it shows
+> `nember-miner 1.2.7` on screen and to the pool. The options are unchanged.
+> If you start the miner from your own script, change the file name there;
+> the included `start-mining.bat` / `start-mining.sh` already use the new one.
+
+## Less heat and noise
+
+Nember is meant to run quietly on old cards and warm a room. Three ways to
+turn it down:
+
+- **`--gpu-load N`** (10 to 100, default 100): the GPU computes about N% of
+  the time and rests in between. Hashrate, power and heat drop roughly in
+  proportion: `--gpu-load 70` gives about 70% of the hashrate and heat. A new
+  job from the pool still starts at once. Works with NVIDIA (CUDA) and AMD
+  (OpenCL) cards.
+  ```
+  nember-miner -P stratum+tcp://<your N address>.rig1@pool.nember.org:6364 --gpu-load 70
+  ```
+  The included `start-mining.bat` / `start-mining.sh` ask for it during setup
+  (run them with `setup` to change it); files saved by older versions keep
+  mining at 100%.
+- **`--tstop T --tstart S`**: pause mining when the GPU reaches T °C and
+  resume when it has cooled to S °C (S must be lower than T). Example:
+  `--tstop 75 --tstart 65`.
+- **Power limit (NVIDIA, best efficiency):** `nvidia-smi -pl 90` (run as
+  administrator / root; the allowed range is shown by `nvidia-smi -q -d POWER`)
+  caps the card's power in watts. Cards usually lose less hashrate than power
+  this way, so you get more hashes per watt than with `--gpu-load`. The limit
+  resets when the computer restarts.
+
+## Update notice
+
+At start and then once a day the miner reads
+<https://nember.org/miner-version.json>. If a newer version exists it prints a
+yellow notice with the download page; mining continues either way. It only
+reads that small file: nothing is downloaded or installed, and nothing about
+you or your miner is sent except the usual request (your IP address and the
+`nember-miner/<version>` user agent). If the site cannot be reached the miner
+stays silent. Turn it off with `--no-update-check`.
+
 The rest of this file is the upstream kawpowminer README, kept for its build
-and usage notes. Program names and options are the same.
+and usage notes. The options are the same; the program is now called
+`nember-miner`.
 
 ---
 
@@ -64,13 +106,13 @@ If you have trouble with missing .dll or CUDA errors, [please install the latest
 
 ## Usage
 
-The **kawpowminer** is a command line program. This means you launch it either
+The **nember-miner** is a command line program. This means you launch it either
 from a Windows command prompt or Linux console, or create shortcuts to
 predefined command lines using a Linux Bash script or Windows batch/cmd file.
 For a full list of available command, please run:
 
 ```sh
-kawpowminer --help
+nember-miner --help
 ```
 
 ### Examples connecting to pools
@@ -78,9 +120,9 @@ kawpowminer --help
 Connecting to the public Nember solo pool (0% fee, every block pays the finder
 directly):
 
-`./kawpowminer -P stratum+tcp://<your N address>.rig1@pool.nember.org:6364` or
+`./nember-miner -P stratum+tcp://<your N address>.rig1@pool.nember.org:6364` or
 
-`kawpowminer.exe -P stratum+tcp://<your N address>.rig1@pool.nember.org:6364`
+`nember-miner.exe -P stratum+tcp://<your N address>.rig1@pool.nember.org:6364`
 
 See [NEMBER.md](NEMBER.md) and <https://nember.org> for more.
 

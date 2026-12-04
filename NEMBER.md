@@ -110,7 +110,7 @@ Ravencoin. It is a **beta**: the code is checked on NVIDIA's OpenCL, but no
 real AMD card has run it yet. Results from RX 470–580 owners are welcome.
 
 - **Start:** `start-mining.bat` / `start-mining.sh` pick CUDA for NVIDIA and
-  OpenCL for AMD by themselves. By hand: `kawpowminer -G -P ...` (`-G` =
+  OpenCL for AMD by themselves. By hand: `nember-miner -G -P ...` (`-G` =
   OpenCL only, `--cl-devices 0 1` = only these cards, `--list-devices -G`
   lists them).
 - **Memory:** the DAG is 2.5 GB in one buffer. RX 470–580 drivers report
@@ -180,10 +180,11 @@ Quick start
 The release packages contain a start script next to the miner:
 `start-mining.bat` on Windows (double-click it) and `start-mining.sh` on
 Linux (`./start-mining.sh`). The first run asks for your Nember address
-(where the rewards go), the pool (`host:port`) and an optional name for the
-computer, saves them in `nember-miner.conf` and starts mining. Later runs
+(where the rewards go), the pool (`host:port`), an optional name for the
+computer and, from 1.2.7, the GPU load (10–100%, Enter = 100; lower means
+less heat and noise), saves them in `nember-miner.conf` and starts mining. Later runs
 start right away. Run the script with `setup` to change the saved values.
-It runs `kawpowminer -P stratum+tcp://ADDRESS.NAME@HOST:PORT`, the same
+It runs `nember-miner -P stratum+tcp://ADDRESS.NAME@HOST:PORT`, the same
 command you can type yourself; without `-U` or `-G` NVIDIA cards use CUDA and
 AMD cards OpenCL.
 
@@ -194,8 +195,12 @@ The public solo pool `pool.nember.org:6364` pays each block straight to the
 address that found it (0% fee):
 
 ```
-kawpowminer -P stratum+tcp://N...YOUR_ADDRESS.rig1@pool.nember.org:6364
+nember-miner -P stratum+tcp://N...YOUR_ADDRESS.rig1@pool.nember.org:6364
 ```
+
+Up to 1.2.6 the program was called `kawpowminer(.exe)`; from 1.2.7 it is
+`nember-miner(.exe)`. For less heat and noise see `--gpu-load`, `--tstop` /
+`--tstart` and `nvidia-smi -pl` in [README.md](README.md#less-heat-and-noise).
 
 To mine on your own node instead, run a Nember node with the solo pool from
 the node repository (`contrib/solo-pool/`, port 6364 on the mainnet, 16364 on

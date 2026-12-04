@@ -18,6 +18,8 @@
 #pragma once
 
 #include <bitset>
+#include <chrono>
+#include <functional>
 #include <list>
 #include <numeric>
 #include <string>
@@ -327,6 +329,7 @@ public:
     virtual ~FarmFace() = default;
     virtual unsigned get_tstart() = 0;
     virtual unsigned get_tstop() = 0;
+    virtual unsigned get_gpu_load() = 0;
     virtual unsigned get_ergodicity() = 0;
 
     /**
@@ -447,6 +450,19 @@ protected:
 
     void updateHashRate(uint32_t _groupSize, uint32_t _increment) noexcept;
 
+    /**
+     * @brief Nember --gpu-load: idles the GPU after a round of work.
+     * @param _busy How long the GPU just computed (the round time t).
+     * @param _wake Returns true when the miner must not wait any longer
+     *              (new work, pause or shutdown). Checked at least every 50 ms.
+     * With --gpu-load N (10..99) the GPU owes t*(100-N)/N of idle time per
+     * round, slept once at least 100 ms are owed, so it computes about N% of
+     * the time. Callers submit the round's solutions before calling this.
+     * With N = 100 it returns at once.
+     */
+    void gpuLoadSleep(
+        std::chrono::steady_clock::duration _busy, const std::function<bool()>& _wake);
+
     bool dropThreadPriority();
 
     static unsigned s_minersCount;   // Total Number of Miners
@@ -478,6 +494,7 @@ private:
 
     std::chrono::steady_clock::time_point m_hashTime = std::chrono::steady_clock::now();
     std::atomic<float> m_hashRate = {0.0};
+    std::chrono::microseconds m_gpuLoadDebt{0};  // Nember --gpu-load: idle time owed
     uint64_t m_groupCount = 0;
     atomic<bool> m_hashRateUpdate = {false};
 };

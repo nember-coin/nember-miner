@@ -405,6 +405,7 @@ void CLMiner::workLoop()
             }
 
             // Run the kernel.
+            auto kernel_start = std::chrono::steady_clock::now();  // Nember --gpu-load
             m_searchKernel.setArg(3, startNonce);
             m_queue.enqueueNDRangeKernel(
                 m_searchKernel, cl::NullRange, m_settings.globalWorkSize, m_settings.localWorkSize);
@@ -432,6 +433,41 @@ void CLMiner::workLoop()
             startNonce += m_settings.globalWorkSize;
             // Report hash count
             updateHashRate(m_settings.localWorkSize, results.hashCount);
+
+            // Nember --gpu-load: wait for this kernel, read and submit its
+            // solutions now (not after the pause), then idle in proportion to
+            // its run time. New work, pause or shutdown end the idle time at once.
+            if (Farm::f().get_gpu_load() < 100)
+            {
+                m_queue.finish();
+                m_queue.enqueueReadBuffer(m_searchBuffer, CL_TRUE, offsetof(SearchResults, count),
+                    2 * sizeof(results.count), (void*)&results.count);
+                if (results.count)
+                {
+                    m_queue.enqueueReadBuffer(m_searchBuffer, CL_TRUE, 0,
+                        results.count * sizeof(results.rslt[0]), (void*)&results);
+                    for (uint32_t i = 0; i < results.count; i++)
+                    {
+                        uint64_t nonce = current.startNonce + results.rslt[i].gid;
+                        h256 mix;
+                        memcpy(mix.data(), (char*)results.rslt[i].mix, sizeof(results.rslt[i].mix));
+                        Farm::f().submitProof(Solution{
+                            nonce, mix, current, std::chrono::steady_clock::now(), m_index});
+                        cllog << EthWhite << "Job: " << current.header.abridged() << " Sol: 0x"
+                              << toHex(nonce) << EthReset;
+                    }
+                }
+                // Clear count, hash count and abort flag, so the next pass reads nothing twice
+                m_queue.enqueueWriteBuffer(m_searchBuffer, CL_TRUE, offsetof(SearchResults, count),
+                    sizeof(zerox3), zerox3);
+                updateHashRate(m_settings.localWorkSize, results.hashCount);
+                results.count = 0;
+
+                const h256 header = current.header;
+                gpuLoadSleep(std::chrono::steady_clock::now() - kernel_start, [this, header]() {
+                    return shouldStop() || paused() || work().header != header;
+                });
+            }
         }
 
         m_queue.finish();

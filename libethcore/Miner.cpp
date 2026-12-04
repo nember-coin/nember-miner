@@ -188,6 +188,40 @@ void Miner::updateHashRate(uint32_t _groupSize, uint32_t _increment) noexcept
     m_groupCount = 0;
 }
 
+void Miner::gpuLoadSleep(
+    std::chrono::steady_clock::duration _busy, const std::function<bool()>& _wake)
+{
+    using namespace std::chrono;
+    const unsigned load = FarmFace::f().get_gpu_load();
+    if (load >= 100 || load == 0 || _busy <= steady_clock::duration::zero())
+        return;
+
+    // Idle time owed for the GPU work done so far. A round is often only a few
+    // ms while sleeps are much coarser (about 15.6 ms on Windows), so idle time
+    // is collected and slept in one go once it reaches 100 ms, and what was
+    // really slept is paid back (oversleeping carries over to the next rounds).
+    // Capped below the farm's 5 s hashrate collect interval (a miner silent
+    // for longer is shown as dead).
+    m_gpuLoadDebt += duration_cast<microseconds>(_busy) * (100 - load) / load;
+    m_gpuLoadDebt = std::min(m_gpuLoadDebt, microseconds(seconds(4)));
+    if (m_gpuLoadDebt < milliseconds(100))
+        return;
+
+    const auto start = steady_clock::now();
+    const auto until = start + m_gpuLoadDebt;
+    const auto chunk = milliseconds(50);
+    while (!_wake())
+    {
+        auto now = steady_clock::now();
+        if (now >= until)
+            break;
+        auto left = until - now;
+        std::this_thread::sleep_for(left < chunk ? left : steady_clock::duration(chunk));
+    }
+    m_gpuLoadDebt -= duration_cast<microseconds>(steady_clock::now() - start);
+    m_gpuLoadDebt = std::max(m_gpuLoadDebt, -microseconds(seconds(1)));
+}
+
 bool Miner::dropThreadPriority()
 {
 #if defined(__linux__)

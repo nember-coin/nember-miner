@@ -68,12 +68,30 @@ jobs:
         # Same seed chain, DAG size and 17 hashes as the node (no GPU needed).
         run: build/ethash/emberpow-test
 
+      - name: Check version
+        # Every release shows "nember-miner X.Y.Z": the binary must report
+        # PROJECT_VERSION, the Windows file version must match it, and a build
+        # started from a tag (v1.2.7, v1.2.7-mainnet) must carry the same number.
+        run: |
+          PV=$(sed -nE 's/^set\(PROJECT_VERSION ([0-9]+\.[0-9]+\.[0-9]+)\)$/\1/p' CMakeLists.txt)
+          test -n "$PV"
+          env -u LD_LIBRARY_PATH build/kawpowminer/nember-miner --version | tee version.txt
+          grep -qF "nember-miner $PV" version.txt
+          grep -qF "\"FileVersion\",      \"$PV\"" kawpowminer/kawpowminer.rc
+          grep -qF "FILEVERSION     $(echo "$PV" | tr . ,),0" kawpowminer/kawpowminer.rc
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            TV=${GITHUB_REF_NAME#v}; TV=${TV%%-*}
+            echo "tag $GITHUB_REF_NAME -> $TV, PROJECT_VERSION $PV"
+            test "$TV" = "$PV"
+          fi
+          rm version.txt
+
       - name: Package
         run: |
           VERSION=$(git describe --tags --always)
           NAME=nember-miner-${VERSION}-linux-x86_64-cuda12.8
           mkdir -p "dist/$NAME"
-          cp build/kawpowminer/kawpowminer "dist/$NAME/"
+          cp build/kawpowminer/nember-miner "dist/$NAME/"
           # NVRTC (compiles the KAWPOW kernel at run time) is linked in
           # statically, so the package has no NVIDIA .so files.
           cp LICENSE "dist/$NAME/"
@@ -87,11 +105,11 @@ jobs:
           # OpenCL loader are linked in, so no library may be missing, nothing
           # may come from the CUDA toolkit, and the miner must start.
           # The CUDA image sets LD_LIBRARY_PATH; a user's machine does not.
-          env -u LD_LIBRARY_PATH ldd "$NAME/kawpowminer" | tee ldd.txt
+          env -u LD_LIBRARY_PATH ldd "$NAME/nember-miner" | tee ldd.txt
           test "$(grep -cE 'libnvrtc|libcuda|/usr/local/cuda' ldd.txt)" = 0
           test "$(grep -c 'not found' ldd.txt)" = 0
           rm ldd.txt
-          env -u LD_LIBRARY_PATH "$NAME/kawpowminer" --version
+          env -u LD_LIBRARY_PATH "$NAME/nember-miner" --version
           tar czf "$NAME.tar.gz" "$NAME"
           sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256sum"
           rm -rf "$NAME"
@@ -188,6 +206,24 @@ jobs:
         shell: cmd
         run: build\ethash\emberpow-test.exe
 
+      - name: Check version
+        # The runner has no NVIDIA driver, so the miner cannot run here (the
+        # Linux job checks its --version output). Check the file version and,
+        # for a build started from a tag, the tag number instead.
+        shell: pwsh
+        run: |
+          $pv = (Select-String -Path CMakeLists.txt -Pattern '^set\(PROJECT_VERSION ([0-9]+\.[0-9]+\.[0-9]+)\)$').Matches[0].Groups[1].Value
+          if (-not $pv) { throw 'PROJECT_VERSION not found' }
+          $rc = Get-Content -Raw kawpowminer\kawpowminer.rc
+          if (-not $rc.Contains("`"FileVersion`",      `"$pv`"")) { throw "kawpowminer.rc FileVersion is not $pv" }
+          if (-not $rc.Contains("FILEVERSION     $($pv.Replace('.', ',')),0")) { throw "kawpowminer.rc FILEVERSION is not $pv" }
+          if (-not (Test-Path build\kawpowminer\nember-miner.exe)) { throw 'nember-miner.exe was not built' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tv = ($env:GITHUB_REF_NAME -replace '^v', '').Split('-')[0]
+            "tag $env:GITHUB_REF_NAME -> $tv, PROJECT_VERSION $pv"
+            if ($tv -ne $pv) { throw "tag $env:GITHUB_REF_NAME does not match PROJECT_VERSION $pv" }
+          }
+
       - name: Package
         shell: pwsh
         run: |
@@ -195,7 +231,7 @@ jobs:
           $name = "nember-miner-$version-windows-x64-cuda12.8"
           $dir = "dist\$name"
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item build\kawpowminer\kawpowminer.exe $dir
+          Copy-Item build\kawpowminer\nember-miner.exe $dir
           # NVRTC compiles the KAWPOW kernel at run time (redistributable under the CUDA EULA).
           Copy-Item "$env:CUDA_PATH\bin\nvrtc64_*.dll", "$env:CUDA_PATH\bin\nvrtc-builtins64_*.dll" $dir
           Copy-Item LICENSE $dir

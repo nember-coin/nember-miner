@@ -516,6 +516,11 @@ void CUDAMiner::search(
     uint32_t gids[MAX_SEARCH_RESULTS];
     h256 mixHashes[MAX_SEARCH_RESULTS];
 
+    // Nember --gpu-load: below 100 the streams are not restarted inside the
+    // loop. Each round's results are read and submitted first, then the GPU
+    // idles, then all streams start again, so no share waits out the pause.
+    const bool throttle = Farm::f().get_gpu_load() < 100;
+    auto round_start = search_start;
 
     while (!done)
     {
@@ -566,7 +571,7 @@ void CUDAMiner::search(
 
             // restart the stream on the next batch of nonces
             // unless we are done for this round.
-            if (!done)
+            if (!done && !throttle)
             {
                 volatile Search_results *Buffer = &buffer;
                 bool hack_false = false;
@@ -603,6 +608,35 @@ void CUDAMiner::search(
         {
             m_new_work.store(false, std::memory_order_relaxed);
             break;
+        }
+
+        // Nember --gpu-load: every stream has finished and its solutions are
+        // submitted. Idle in proportion to the round time (new work, pause or
+        // shutdown end the idle time at once), then restart the streams on the
+        // nonces the loop above skipped.
+        if (!done && throttle)
+        {
+            gpuLoadSleep(std::chrono::steady_clock::now() - round_start, [this]() {
+                return m_new_work.load(std::memory_order_relaxed) || shouldStop() || paused();
+            });
+            round_start = std::chrono::steady_clock::now();
+            if (m_new_work.load(std::memory_order_relaxed) || shouldStop() || paused())
+                continue;  // the top of the loop picks up why
+
+            uint64_t nonce = start_nonce - m_streams_batch_size;
+            for (current_index = 0; current_index < m_settings.streams;
+                 current_index++, nonce += m_batch_size)
+            {
+                volatile Search_results* Buffer = m_search_buf[current_index];
+                bool hack_false = false;
+                void* args[] = {&nonce, &current_header, &m_current_target, &dag, &Buffer, &hack_false};
+                CU_SAFE_CALL(cuDriver().cuLaunchKernel(m_kernel[m_kernelExecIx],  //
+                    m_settings.gridSize, 1, 1,                                     // grid dim
+                    m_settings.blockSize, 1, 1,                                    // block dim
+                    0,                                                             // shared mem
+                    m_streams[current_index],                                      // stream
+                    args, 0));                                                     // arguments
+            }
         }
     }
 

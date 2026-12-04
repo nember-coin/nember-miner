@@ -8,6 +8,8 @@ set(SOURCES
 	stratum/uint256.h stratum/uint256.cpp
 	stratum/arith_uint256.h stratum/arith_uint256.cpp
 	getwork/EthGetworkClient.h getwork/EthGetworkClient.cpp
+	TlsUtil.h TlsUtil.cpp
+	UpdateCheck.h UpdateCheck.cpp
 )
 
 if(HUNTER_ENABLED)
