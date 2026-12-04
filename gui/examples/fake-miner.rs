@@ -13,6 +13,8 @@
 //!   nonet       "Could not resolve host", stays unconnected
 //!   auth        "Worker not authorized", stays unconnected
 //!   memory      device paused: insufficient memory
+//!   hot         80 °C, then 87 °C and paused for heat (8–20 s), cooling at 75 °C
+//!               still paused (20–26 s), then 68 °C and mining again
 //!   spam        200 log lines a second (load test)
 
 use std::io::{BufRead, BufReader, Write};
@@ -75,12 +77,14 @@ fn main() {
                 let up = start.elapsed().as_secs();
                 let connected = up >= 2 && !matches!(worker.as_str(), "nonet" | "auth");
                 let hashrate: u64 = if connected && up >= 6 { 7_113_488 + (up % 7) * 9_000 } else { 0 };
-                let paused = worker == "memory" && up >= 6;
+                let hot = worker == "hot";
+                let overheated = hot && (8..26).contains(&up);
+                let paused = (worker == "memory" && up >= 6) || overheated;
                 let acc = accepted.load(Ordering::Relaxed);
-                let reason = if paused { "\"Insufficient GPU memory\"" } else { "null" };
+                let reason = if overheated { "\"Overheating\"" } else if paused { "\"Insufficient GPU memory\"" } else { "null" };
+                let temp = if !hot { 55 + (up.min(60) / 10) } else if up < 8 { 80 } else if up < 20 { 87 } else if up < 26 { 75 } else { 68 };
                 let body = format!(
                     r#"{{"id":1,"jsonrpc":"2.0","result":{{"connection":{{"connected":{connected},"switches":1,"uri":"stratum+tcp://x@{host}"}},"devices":[{{"_index":0,"_mode":"CUDA","hardware":{{"name":"NVIDIA GeForce RTX 3050 8.00 GB","pci":"01:00.0","sensors":[{temp},45,{power}],"type":"GPU"}},"mining":{{"hashrate":"0x{hashrate:08x}","pause_reason":{reason},"paused":{paused},"segment":["0x0","0x1"],"shares":[{acc},0,0,3]}}}}],"host":{{"name":"test","runtime":{up},"version":"nember-miner-1.2.7"}},"mining":{{"difficulty":0.25,"epoch":0,"epoch_changes":1,"hashrate":"0x{hashrate:08x}","shares":[{acc},0,0,3]}},"monitors":{{}}}}}}"#,
-                    temp = 55 + (up.min(60) / 10),
                     power = if hashrate > 0 { 68.2 } else { 12.0 },
                     hashrate = if paused { 0 } else { hashrate },
                 );

@@ -167,6 +167,23 @@ pub struct Device {
     pub paused: Option<String>,
 }
 
+/// At this card temperature the miner pauses mining (`--tstop`) and the window shows it in red.
+pub const HOT_C: u32 = 85;
+/// The paused card mines again once it has cooled to this (`--tstart`).
+pub const COOL_C: u32 = 70;
+
+impl Device {
+    /// The miner paused this card because it reached `HOT_C` (libethcore/Miner.cpp, "Overheating").
+    pub fn overheated(&self) -> bool {
+        self.paused.as_deref().is_some_and(|r| r.contains("Overheating"))
+    }
+
+    /// The temperature is at the limit, or the card is paused for heat. A 0 means no sensor.
+    pub fn hot(&self) -> bool {
+        self.temp_c >= HOT_C || self.overheated()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats {
     pub connected: bool,
@@ -389,6 +406,17 @@ mod tests {
         log.push(" i 00:05:41 <unknown> API : Method miner_getstatdetail requested".into());
         log.push(" cu 00:05:40 cuda-0    Job: 6ed950df... Sol: 0xb2a7 found in 7.20 sec".into());
         assert_eq!(log.lines.len(), 1);
+    }
+
+    #[test]
+    fn heat_is_read_from_the_api_not_guessed() {
+        let d = |t: u32, p: Option<&str>| Device { temp_c: t, paused: p.map(String::from), ..Default::default() };
+        assert!(!d(84, None).hot());
+        assert!(d(85, None).hot());
+        assert!(!d(0, None).hot()); // no sensor: never an alarm
+        assert!(d(75, Some("Overheating")).overheated()); // still cooling down
+        assert!(!d(90, Some("Insufficient GPU memory")).overheated());
+        assert!(d(87, Some("Insufficient GPU memory; Overheating")).overheated());
     }
 
     #[test]

@@ -38,6 +38,8 @@ const AMBER: Color32 = Color32::from_rgb(0xF5, 0xA5, 0x24);
 const GLOW: Color32 = Color32::from_rgb(0xFF, 0x6A, 0x2B);
 const FROST: Color32 = Color32::from_rgb(0x8F, 0xB8, 0xD8);
 const GOOD: Color32 = Color32::from_rgb(0x7F, 0xDC, 0xA4);
+/// Only for a card that is too hot: the one red in the window.
+const HOT: Color32 = Color32::from_rgb(0xFF, 0x4D, 0x4D);
 
 const SITE: &str = "https://nember.org/";
 const GUIDE: &str = "https://nember.org/docs/mining/";
@@ -146,6 +148,10 @@ struct App {
     /// "Blocks found" from the explorer.
     blocks: blocks::Poller,
     _single: platform::Single,
+    /// A card is paused for heat right now (seen in `logic`, also while minimized).
+    heat_now: bool,
+    /// How many times that happened since the last Start.
+    heat_pauses: u32,
 }
 
 impl App {
@@ -247,6 +253,8 @@ impl App {
             autostart_on: platform::autostart_enabled(),
             blocks,
             _single: single,
+            heat_now: false,
+            heat_pauses: 0,
         }
     }
 
@@ -303,6 +311,8 @@ impl App {
     /// The user can still hide them while mining; a retry leaves that choice alone.
     fn begin_session(&mut self, ctx: &egui::Context) {
         self.blocks.start_session();
+        self.heat_now = false;
+        self.heat_pauses = 0;
         if !self.gconf.show_details {
             self.gconf.show_details = true;
             self.gconf.custom_pool = self.own_pool.clone();
@@ -380,6 +390,15 @@ impl App {
                 self.start(ctx);
             }
         }
+        // Counts pauses for heat, so a user who was away still learns about them.
+        let hot = self.miner.as_ref().is_some_and(|m| m.stats.lock().unwrap().as_ref().is_some_and(|s| s.devices.iter().any(|d| d.overheated())));
+        if hot && !self.heat_now {
+            self.heat_pauses += 1;
+            self.log.lock().unwrap().push(format!("--- the card reached {} °C: mining paused until it cools to {} °C ---", miner::HOT_C, miner::COOL_C));
+        } else if !hot && self.heat_now && self.miner.is_some() {
+            self.log.lock().unwrap().push("--- the card has cooled: mining again ---".into());
+        }
+        self.heat_now = hot;
         if self.autostart_pending {
             self.autostart_pending = false;
             if self.valid_conf().is_some() {
@@ -507,11 +526,11 @@ fn section(ui: &mut egui::Ui, fill: Color32, stroke: Color32, add: impl FnOnce(&
         });
 }
 
-fn metric(ui: &mut egui::Ui, label: &str, value: &str, tip: Option<&str>) {
+fn metric(ui: &mut egui::Ui, label: &str, value: &str, color: Color32, tip: Option<&str>) {
     let r = egui::Frame::new().fill(COAL_2).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(label).small().color(SNOW_DIM));
-        ui.label(RichText::new(value).size(16.0).family(FontFamily::Name("medium".into())));
+        ui.label(RichText::new(value).size(16.0).family(FontFamily::Name("medium".into())).color(color));
     });
     if let Some(t) = tip {
         r.response.on_hover_text(t);
@@ -826,6 +845,7 @@ impl eframe::App for App {
                         ui.label(RichText::new(tr.f("running_for", &[("time", &time)])).small().color(SNOW_DIM));
                     }
                     let dash = "–".to_string();
+                    let card_hot = self.miner.is_some() && stats.as_ref().is_some_and(|s| s.devices.iter().any(|d| d.hot()));
                     let (speed, card_name, card_val, shares) = match &stats {
                         Some(s) if self.miner.is_some() => {
                             let d = s.devices.first();
@@ -841,9 +861,10 @@ impl eframe::App for App {
                         _ => (dash.clone(), tr.t("card"), dash.clone(), dash.clone()),
                     };
                     ui.columns(3, |c| {
-                        metric(&mut c[0], &tr.t("speed"), &speed, None);
-                        metric(&mut c[1], &card_name, &card_val, None);
-                        metric(&mut c[2], &tr.t("shares"), &shares, Some(&tr.t("shares_tip")));
+                        let heat_tip = tr.f("temp_tip", &[("stop", &miner::HOT_C.to_string()), ("resume", &miner::COOL_C.to_string())]);
+                        metric(&mut c[0], &tr.t("speed"), &speed, SNOW, None);
+                        metric(&mut c[1], &card_name, &card_val, if card_hot { HOT } else { SNOW }, Some(&heat_tip));
+                        metric(&mut c[2], &tr.t("shares"), &shares, SNOW, Some(&tr.t("shares_tip")));
                     });
                     if let Some(s) = &stats {
                         if s.devices.len() > 1 && self.miner.is_some() {
@@ -851,9 +872,12 @@ impl eframe::App for App {
                                 let mut line = format!("{}  ·  {}", short_gpu(&d.name), format_hashrate(d.hashrate));
                                 if d.temp_c > 0 { line += &format!("  ·  {} °C", d.temp_c); }
                                 if d.power_w > 0.0 { line += &format!("  ·  {:.0} W", d.power_w); }
-                                ui.label(RichText::new(line).small().color(SNOW_DIM));
+                                ui.label(RichText::new(line).small().color(if d.hot() { HOT } else { SNOW_DIM }));
                             }
                         }
+                    }
+                    if self.heat_pauses > 0 && !self.heat_now && self.miner.is_some() {
+                        ui.label(RichText::new(tr.f("heat_note", &[("count", &self.heat_pauses.to_string())])).small().color(AMBER));
                     }
                     blocks_strip(ui, tr, &self.blocks.state(), running, &explorer);
                 });
@@ -864,6 +888,8 @@ impl eframe::App for App {
                     hint_text = Some(tr.t("hint_missing_exe"));
                 } else if let Some(e) = &self.start_error {
                     hint_text = Some(e.clone());
+                } else if self.heat_now && self.miner.is_some() {
+                    hint_text = Some(tr.f("hint_too_hot", &[("stop", &miner::HOT_C.to_string())]));
                 } else if let Some(h) = hint {
                     // cleared at every start, so a hint here belongs to this run
                     hint_text = Some(tr.t(h.key()));
@@ -1072,7 +1098,9 @@ fn status_line(app: &App, tr: &Tr, stats: Option<&miner::Stats>) -> (Color32, St
         None => (AMBER, tr.t("state_starting")),
         Some(s) if !s.connected => (AMBER, tr.t("state_connecting")),
         Some(s) => {
-            if let Some(reason) = s.devices.iter().find_map(|d| d.paused.clone()) {
+            if let Some(d) = s.devices.iter().find(|d| d.overheated()) {
+                (HOT, tr.f("state_too_hot", &[("temp", &d.temp_c.to_string()), ("resume", &miner::COOL_C.to_string())]))
+            } else if let Some(reason) = s.devices.iter().find_map(|d| d.paused.clone()) {
                 (AMBER, tr.f("state_paused", &[("reason", &reason)]))
             } else if s.hashrate <= 0.0 {
                 (AMBER, tr.t("state_dag"))

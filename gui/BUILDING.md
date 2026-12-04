@@ -26,6 +26,14 @@ languages are marked "beta" until a native speaker has checked them.
   already shows in its own box.
   "Copy log" copies them
   with your address shortened, so it can be pasted into `#mining-help`.
+- Heat guard: the miner is started with `--tstop 85 --tstart 70`, so it pauses a
+  card at 85 °C and mines again at 70 °C (also in the classic window). The
+  launcher learns about it from the API (`"pause_reason": "Overheating"`), not by
+  guessing: the card number turns red, the status says the card is too hot, a
+  note gives what to check (fans, dust, air, lower load), the log gets a line,
+  and after it cooled a note says how many times it happened since Start. The
+  temperature is the driver's own sensor (NVML / ADL), the same one nvidia-smi
+  shows; a card without a sensor (0) never raises the alarm. Fake miner: `hot`.
 - "Classic miner window": runs the miner in its normal console window instead.
 - If the miner stops by itself it is started again up to 3 times (15 s apart).
   Known errors (no card, old driver, not enough memory, no network, address

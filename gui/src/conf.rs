@@ -185,6 +185,11 @@ pub fn miner_args(c: &MinerConf, api_port: u16, classic: bool) -> Vec<String> {
     // shows the miner's own lines, so it stays at level 1.
     a.push("--HWMON".into());
     a.push(if classic { "1" } else { "2" }.into());
+    // Protects a card nobody watches: pause at HOT_C, mine again at COOL_C (needs --HWMON).
+    a.push("--tstop".into());
+    a.push(crate::miner::HOT_C.to_string());
+    a.push("--tstart".into());
+    a.push(crate::miner::COOL_C.to_string());
     if !classic {
         a.push("--nocolor".into());
     }
@@ -388,12 +393,12 @@ mod tests {
         let c = MinerConf { address: "Naddr".into(), pool: "pool.nember.org:6364".into(), worker: "pc1".into(), load: 70 };
         assert_eq!(
             miner_args(&c, 4321, false).join(" "),
-            "-P stratum+tcp://Naddr.pc1@pool.nember.org:6364 --gpu-load 70 --api-bind 127.0.0.1:-4321 --no-update-check --HWMON 2 --nocolor"
+            "-P stratum+tcp://Naddr.pc1@pool.nember.org:6364 --gpu-load 70 --api-bind 127.0.0.1:-4321 --no-update-check --HWMON 2 --tstop 85 --tstart 70 --nocolor"
         );
         let c = MinerConf { worker: String::new(), load: 100, ..c };
         assert_eq!(
             miner_args(&c, 1, true).join(" "),
-            "-P stratum+tcp://Naddr@pool.nember.org:6364 --api-bind 127.0.0.1:-1 --no-update-check --HWMON 1"
+            "-P stratum+tcp://Naddr@pool.nember.org:6364 --api-bind 127.0.0.1:-1 --no-update-check --HWMON 1 --tstop 85 --tstart 70"
         );
     }
 
