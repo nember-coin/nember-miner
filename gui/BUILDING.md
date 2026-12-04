@@ -40,6 +40,14 @@ Settings stay next to the `.exe` (or in `%APPDATA%\Nember Miner` if that folder
 is read-only): `nember-miner.conf` (shared with the `.bat`) and
 `nember-miner-gui.conf` (language, window size, classic window, details).
 
+A copy of the last settings is kept in `%APPDATA%\Nember Miner`
+(`last-used.conf`, `last-used-gui.conf`). A new version unpacked into a new
+folder is filled in from it, writes it into the new folder (so
+`start-mining.bat` there uses it too) and shows "Filled in from the settings
+you used last. Check that the address is yours." The copy is only used when its
+address checksum is valid. If "Start with Windows" still starts a launcher in
+another folder, it is pointed at the one that was opened.
+
 ## Languages
 
 Texts are in `lang/<code>.toml`: `en`, `et`, `ru`, `de`, `uk`, `pl`, `es`.
@@ -148,6 +156,24 @@ The window and taskbar icon is the B1 coin with a small flame in the corner, so
 the launcher is not mistaken for the Nember wallet. Source:
 `assets/icon-badge.svg` over the coin; `assets/nember.ico` (16–256 px) and
 `assets/icon64.png`.
+
+## Security
+
+What the launcher does about attacks known from other miners:
+
+| Known attack on miners | Here |
+| --- | --- |
+| Remote control through the miner API (Claymore, CVE-2018-1000049) | The API is read-only (negative port) and listens on `127.0.0.1` only. |
+| Payout address changed in a config file (Hive OS case) | The address is always shown in the window and checked (checksum); the Explorer link opens that address. Anyone who can write files as the user can still change it: that is the computer's security, not the launcher's. |
+| A link leads somewhere else | Only `nember.org`, `explorer.nember.org`, `github.com/nember-coin/` and the Discord invite open; `..`, `%2e` and `\` are refused. A download link from `miner-version.json` may only go to `github.com/nember-coin/` or `nember.org`. |
+| Fake "update" that installs something | The launcher never downloads or installs; it only opens the release page. |
+| Fake copies on other sites, clipboard address swappers | No program can stop these: download only from `github.com/nember-coin`, compare the SHA256, and compare the first and last characters of the address with the wallet. |
+
+Known limit: like most portable programs, Windows looks for a few system DLLs
+(`opengl32`, `dwmapi`, `uxtheme`, `bcrypt`) in the program folder first, so a
+DLL planted next to the `.exe` would run. The release zip contains only our
+files, so this needs someone who can already write into that folder. Planned
+together with code signing: load flags that search only `System32`.
 
 ## Release
 
