@@ -48,6 +48,8 @@ classic_window_tip = "Näitab musta kaevuri akent kõigi logiridadega, nagu star
 start_with_windows = "Käivita koos Windowsiga ja alusta kaevandamist"
 settings_saved = "Seaded salvestatud"
 settings_not_saved = "Seadeid ei õnnestunud salvestada: {error}"
+settings_restored = "Täidetud viimati kasutatud seadetega. Kontrolli, et aadress on sinu oma."
+autostart_moved = "„Käivita koos Windowsiga“ käivitab nüüd selle kausta"
 
 update_ok = "Uusim versioon"
 update_new = "Uus versioon {version} on väljas."

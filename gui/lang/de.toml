@@ -48,6 +48,8 @@ classic_window_tip = "Zeigt das schwarze Miner-Fenster mit allen Logzeilen, wie 
 start_with_windows = "Mit Windows starten und gleich minen"
 settings_saved = "Einstellungen gespeichert"
 settings_not_saved = "Einstellungen konnten nicht gespeichert werden: {error}"
+settings_restored = "Mit den zuletzt genutzten Einstellungen ausgefüllt. Prüfe, ob die Adresse deine ist."
+autostart_moved = "„Mit Windows starten“ startet jetzt diesen Ordner"
 
 update_ok = "Aktuell"
 update_new = "Neue Version {version} ist da."

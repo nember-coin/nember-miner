@@ -211,13 +211,69 @@ impl Default for GuiConf {
     }
 }
 
-pub fn read_gui_conf(dir: &Path) -> GuiConf {
-    std::fs::read_to_string(dir.join(GUI_CONF)).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+/// The window settings, or None when this folder has none yet.
+pub fn read_gui_conf(dir: &Path) -> Option<GuiConf> {
+    std::fs::read_to_string(dir.join(GUI_CONF)).ok().and_then(|t| toml::from_str(&t).ok())
 }
 
 pub fn write_gui_conf(dir: &Path, c: &GuiConf) -> std::io::Result<()> {
     let body = toml::to_string(c).map_err(std::io::Error::other)?;
     write_atomic(&dir.join(GUI_CONF), format!("# Nember Miner window settings\n{body}").as_bytes())
+}
+
+// ------------------------------------------------------------------ memory
+// A copy of the last settings is kept in the user's app data folder, so a new
+// version unpacked into a new folder starts with the same address instead of
+// an empty form. It holds nothing secret: an address, a pool, a name, a load.
+
+/// Copy of the last miner settings (same format as `nember-miner.conf`).
+pub const LAST_MINER_CONF: &str = "last-used.conf";
+/// Copy of the last window settings (same format as `nember-miner-gui.conf`).
+pub const LAST_GUI_CONF: &str = "last-used-gui.conf";
+
+/// `%APPDATA%\Nember Miner` on Windows, `~/.config/nember-miner` elsewhere.
+pub fn memory_dir() -> Option<std::path::PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(std::path::PathBuf::from)?.join("Nember Miner")
+    } else {
+        let cfg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+        cfg.join("nember-miner")
+    };
+    Some(base)
+}
+
+/// Miner settings remembered from an earlier folder. Only used when the
+/// address in it is still a valid address.
+pub fn read_last_miner_conf(mem: &Path) -> Option<MinerConf> {
+    let c = read_miner_conf_file(&mem.join(LAST_MINER_CONF))?;
+    match check_address(&c.address) {
+        AddressCheck::Mainnet(_) | AddressCheck::Testnet(_) => Some(c),
+        _ => None,
+    }
+}
+
+pub fn write_last_miner_conf(mem: &Path, c: &MinerConf) -> std::io::Result<()> {
+    std::fs::create_dir_all(mem)?;
+    write_atomic(&mem.join(LAST_MINER_CONF), format_miner_conf(c).as_bytes())
+}
+
+pub fn read_last_gui_conf(mem: &Path) -> Option<GuiConf> {
+    std::fs::read_to_string(mem.join(LAST_GUI_CONF)).ok().and_then(|t| toml::from_str(&t).ok())
+}
+
+pub fn write_last_gui_conf(mem: &Path, c: &GuiConf) -> std::io::Result<()> {
+    std::fs::create_dir_all(mem)?;
+    let body = toml::to_string(c).map_err(std::io::Error::other)?;
+    write_atomic(&mem.join(LAST_GUI_CONF), format!("# Nember Miner: last window settings (copy)\n{body}").as_bytes())
+}
+
+/// A mainnet or testnet address with a correct checksum.
+pub fn valid_address(a: &str) -> bool {
+    matches!(check_address(a), AddressCheck::Mainnet(_) | AddressCheck::Testnet(_))
+}
+
+fn read_miner_conf_file(path: &Path) -> Option<MinerConf> {
+    std::fs::read_to_string(path).ok().map(|t| parse_miner_conf(&t))
 }
 
 /// Shortens an address for logs that people paste in public: `NQ7x…k3Fa`.
@@ -341,5 +397,23 @@ mod tests {
         assert_eq!(c.language, "et");
         assert!(!c.classic_window);
         assert_eq!(short_address("NQ7xR2abcdefghijkmnopqrstuvwxWk3Fa"), "NQ7x…k3Fa");
+    }
+
+    #[test]
+    fn last_settings_are_remembered_and_checked() {
+        let dir = std::env::temp_dir().join(format!("nember-gui-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read_last_miner_conf(&dir), None);
+        let good = MinerConf { address: make(VER_MAIN, 7), pool: PUBLIC_POOL.into(), worker: "pc1".into(), load: 80 };
+        write_last_miner_conf(&dir, &good).unwrap();
+        assert_eq!(read_last_miner_conf(&dir), Some(good.clone()));
+        // a broken or edited copy is not offered
+        let bad = MinerConf { address: format!("{}x", &good.address[..33]), ..good };
+        write_last_miner_conf(&dir, &bad).unwrap();
+        assert_eq!(read_last_miner_conf(&dir), None);
+        let g = GuiConf { language: "de".into(), ..Default::default() };
+        write_last_gui_conf(&dir, &g).unwrap();
+        assert_eq!(read_last_gui_conf(&dir), Some(g));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -48,6 +48,8 @@ classic_window_tip = "Показывает чёрное окно майнера 
 start_with_windows = "Запускать вместе с Windows и сразу майнить"
 settings_saved = "Настройки сохранены"
 settings_not_saved = "Не удалось сохранить настройки: {error}"
+settings_restored = "Заполнено по последним использованным настройкам. Проверьте, что адрес ваш."
+autostart_moved = "«Запуск вместе с Windows» теперь запускает эту папку"
 
 update_ok = "Последняя версия"
 update_new = "Вышла новая версия {version}."

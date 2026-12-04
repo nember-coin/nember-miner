@@ -48,6 +48,8 @@ classic_window_tip = "Muestra la ventana negra del minero con todas las líneas 
 start_with_windows = "Iniciar con Windows y empezar a minar"
 settings_saved = "Ajustes guardados"
 settings_not_saved = "No se pudieron guardar los ajustes: {error}"
+settings_restored = "Rellenado con los últimos ajustes usados. Comprueba que la dirección es tuya."
+autostart_moved = "«Iniciar con Windows» ahora inicia esta carpeta"
 
 update_ok = "Versión al día"
 update_new = "Ya está disponible la versión {version}."

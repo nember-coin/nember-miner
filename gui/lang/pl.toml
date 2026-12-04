@@ -48,6 +48,8 @@ classic_window_tip = "Pokazuje czarne okno minera ze wszystkimi wierszami logu, 
 start_with_windows = "Uruchamiaj z Windows i od razu kop"
 settings_saved = "Ustawienia zapisane"
 settings_not_saved = "Nie udało się zapisać ustawień: {error}"
+settings_restored = "Wypełniono ostatnio używanymi ustawieniami. Sprawdź, czy to Twój adres."
+autostart_moved = "„Uruchamiaj z Windows” uruchamia teraz ten folder"
 
 update_ok = "Aktualna wersja"
 update_new = "Jest nowa wersja {version}."

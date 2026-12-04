@@ -48,6 +48,8 @@ classic_window_tip = "Shows the black miner window with every log line, as start
 start_with_windows = "Start with Windows and begin mining"
 settings_saved = "Settings saved"
 settings_not_saved = "Could not save the settings: {error}"
+settings_restored = "Filled in from the settings you used last. Check that the address is yours."
+autostart_moved = "\"Start with Windows\" now starts this folder"
 
 update_ok = "Up to date"
 update_new = "New version {version} is out."

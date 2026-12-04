@@ -52,7 +52,8 @@ fn main() -> eframe::Result {
     let autostart = std::env::args().any(|a| a == "--autostart");
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
     let conf_dir = conf_dir(&exe_dir);
-    let mut gconf = conf::read_gui_conf(&conf_dir);
+    // A new folder has no window settings yet: take the ones used last, if any.
+    let mut gconf = conf::read_gui_conf(&conf_dir).or_else(|| conf::memory_dir().and_then(|m| conf::read_last_gui_conf(&m))).unwrap_or_default();
     if gconf.language.is_empty() {
         gconf.language = i18n::system_language();
     }
@@ -100,6 +101,10 @@ enum PoolChoice {
 struct App {
     exe_dir: PathBuf,
     conf_dir: PathBuf,
+    /// Where a copy of the last settings is kept (`%APPDATA%\Nember Miner`).
+    mem_dir: Option<PathBuf>,
+    /// The settings were filled in from that copy: say so until the user changes or starts.
+    restored: bool,
     tr: Tr,
     gconf: GuiConf,
     address: String,
@@ -137,7 +142,31 @@ impl App {
     fn new(cc: &eframe::CreationContext, exe_dir: PathBuf, conf_dir: PathBuf, gconf: GuiConf, autostart: bool, single: platform::Single) -> App {
         setup_style(&cc.egui_ctx);
         let tr = Tr::load(&gconf.language, &exe_dir);
-        let mc = conf::read_miner_conf(&conf_dir).or_else(|| conf::read_miner_conf(&exe_dir));
+        let mem_dir = conf::memory_dir();
+        let mut mc = conf::read_miner_conf(&conf_dir).or_else(|| conf::read_miner_conf(&exe_dir));
+        let mut restored = false;
+        match &mc {
+            // Remember this folder's settings as the last used ones.
+            Some(c) => {
+                if let Some(m) = &mem_dir {
+                    if conf::read_last_miner_conf(m).as_ref() != Some(c) && conf::valid_address(&c.address) {
+                        let _ = conf::write_last_miner_conf(m, c);
+                    }
+                }
+            }
+            // A new folder: fill in the last used settings and save them here,
+            // so start-mining.bat in this folder uses them too.
+            None => {
+                if let Some(last) = mem_dir.as_deref().and_then(conf::read_last_miner_conf) {
+                    if conf::write_miner_conf(&conf_dir, &last).is_ok() {
+                        mc = Some(last);
+                        restored = true;
+                    }
+                }
+            }
+        }
+        // "Start with Windows" still pointing at an older folder: point it here.
+        let autostart_moved = platform::autostart_points_elsewhere() && platform::set_autostart(true);
         let mc_or_default = mc.clone().unwrap_or_default();
         let (pool_choice, own_pool) = if mc_or_default.pool == PUBLIC_POOL || mc_or_default.pool.is_empty() {
             (PoolChoice::Public, gconf.custom_pool.clone())
@@ -165,7 +194,10 @@ impl App {
                 }
             });
         }
+        let toast = autostart_moved.then(|| (tr.t("autostart_moved"), false, Instant::now()));
         App {
+            mem_dir,
+            restored,
             missing_exe: !exe_dir.join(miner::MINER_EXE).is_file(),
             exe_dir,
             conf_dir,
@@ -190,7 +222,7 @@ impl App {
             miner_version,
             notice,
             show_help: false,
-            toast: None,
+            toast,
             logo,
             autostart_on: platform::autostart_enabled(),
             _single: single,
@@ -222,6 +254,9 @@ impl App {
         }
         match conf::write_miner_conf(&self.conf_dir, &c) {
             Ok(()) => {
+                if let Some(m) = &self.mem_dir {
+                    let _ = conf::write_last_miner_conf(m, &c);
+                }
                 self.saved_miner_conf = Some(c);
                 self.toast(self.tr.t("settings_saved"), false);
             }
@@ -230,6 +265,9 @@ impl App {
     }
 
     fn save_gui_conf(&mut self) {
+        if let Some(m) = &self.mem_dir {
+            let _ = conf::write_last_gui_conf(m, &self.gconf);
+        }
         if let Err(e) = conf::write_gui_conf(&self.conf_dir, &self.gconf) {
             self.toast(self.tr.f("settings_not_saved", &[("error", &e.to_string())]), true);
         }
@@ -241,6 +279,7 @@ impl App {
 
     fn start(&mut self, ctx: &egui::Context) {
         let Some(c) = self.valid_conf() else { return };
+        self.restored = false;
         self.save_miner_conf();
         self.start_error = None;
         self.failed = false;
@@ -613,6 +652,7 @@ impl eframe::App for App {
                         let r = ui.add(egui::TextEdit::singleline(&mut self.address).hint_text(tr.t("address_hint")).font(TextStyle::Monospace).desired_width(w).char_limit(64)).labelled_by(addr_label);
                         if r.changed() {
                             settings_changed = true;
+                            self.restored = false;
                         }
                         if matches!(check, AddressCheck::Mainnet(_)) || (matches!(check, AddressCheck::Testnet(_)) && self.pool_choice == PoolChoice::Own) {
                             ui.label(RichText::new(tr.t("address_ok")).color(GOOD));
@@ -626,6 +666,8 @@ impl eframe::App for App {
                     };
                     if let Some(m) = msg {
                         ui.label(RichText::new(m).small().color(GLOW));
+                    } else if self.restored && !running {
+                        ui.label(RichText::new(tr.t("settings_restored")).small().color(FROST));
                     }
                     ui.add_space(4.0);
 
@@ -858,6 +900,9 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop();
         let _ = conf::write_gui_conf(&self.conf_dir, &self.gconf);
+        if let Some(m) = &self.mem_dir {
+            let _ = conf::write_last_gui_conf(m, &self.gconf);
+        }
     }
 }
 

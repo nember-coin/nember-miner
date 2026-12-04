@@ -48,6 +48,8 @@ classic_window_tip = "Показує чорне вікно майнера з у�
 start_with_windows = "Запускати разом з Windows і одразу майнити"
 settings_saved = "Налаштування збережено"
 settings_not_saved = "Не вдалося зберегти налаштування: {error}"
+settings_restored = "Заповнено останніми використаними налаштуваннями. Перевірте, що адреса ваша."
+autostart_moved = "«Запускати разом з Windows» тепер запускає цю папку"
 
 update_ok = "Остання версія"
 update_new = "Вийшла нова версія {version}."

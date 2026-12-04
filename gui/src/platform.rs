@@ -131,6 +131,24 @@ mod imp {
         }
     }
 
+    /// True when "start with Windows" is on but starts a launcher in another
+    /// folder (an older version that was unpacked somewhere else).
+    pub fn autostart_points_elsewhere() -> bool {
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let mut buf = vec![0u16; 2048];
+        let mut size = (buf.len() * 2) as u32;
+        let ok = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), wide(RUN_NAME).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut c_void, &mut size) == 0
+        };
+        if !ok {
+            return false;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let value = String::from_utf16_lossy(&buf[..len]);
+        let want = format!("\"{}\"", exe.display());
+        !value.to_lowercase().starts_with(&want.to_lowercase())
+    }
+
     /// Adds or removes the "start with Windows" entry for this user only.
     pub fn set_autostart(on: bool) -> bool {
         unsafe {
@@ -182,6 +200,9 @@ mod imp {
         false
     }
     pub fn set_autostart(_: bool) -> bool {
+        false
+    }
+    pub fn autostart_points_elsewhere() -> bool {
         false
     }
 }
