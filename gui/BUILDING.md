@@ -201,12 +201,18 @@ Measured on 4 December 2026 (Windows 11, 12 logical processors, fake miner,
 | Mining, window open | 10 min | 0.36 % | 0.030 % | 81 / 72 MB |
 | Mining, minimized | 5 min | 0.10 % | 0.009 % | 80 / 72 MB |
 | 200 log lines a second | 5 min | 1.15 % | 0.096 % | 81 / 75 MB |
+| Mining + "Blocks found", window open (test build, asks every 5 s) | 10 min | 0.33 % | 0.027 % | 85 / 83 MB |
+| Mining + "Blocks found", minimized (test build) | 5 min | 0.10 % | 0.008 % | 86 / 87 MB |
 
 The CPU goal (under 1 % of the PC) is met easily. Memory is above the 60 MB
 first aimed for: most of it is the graphics driver's OpenGL libraries, which
 every OpenGL window loads; it does not grow while mining. The screen was
 locked during the test, so Windows may have drawn less than with the window in
 front; check again on the real card.
+
+"Blocks found" was measured with the test build, which asks the explorer every
+5 s (182 questions in 15 min) instead of every 2 min, so the real cost is lower.
+The few MB more come from the HTTP client; the miner log is capped at 1000 lines.
 
 The window and taskbar icon is the B1 coin with a small flame in the corner, so
 the launcher is not mistaken for the Nember wallet. Source:
