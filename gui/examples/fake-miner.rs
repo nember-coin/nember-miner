@@ -3,7 +3,7 @@
 // file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
 //! A stand-in for nember-miner, for testing the GUI without a graphics card.
-//! Copy it as `nember-miner.exe` into a test folder next to `Nember Miner.exe`.
+//! Copy it as `nember-miner.exe` into a test folder next to `Nember Miner GUI.exe`.
 //! It prints log lines like the real miner and answers `miner_getstatdetail`
 //! on the API port it is given. The computer name chooses what it does:
 //!   (anything)  normal: connect, prepare, mine, a share every 5 s

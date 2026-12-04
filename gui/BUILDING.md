@@ -1,6 +1,6 @@
 # Nember Miner (graphical launcher): how it is built and tested
 
-`Nember Miner.exe` is a small window around `nember-miner.exe`. It does not mine
+`Nember Miner GUI.exe` is a small window around `nember-miner.exe`. It does not mine
 by itself and does not change the miner. The classic `nember-miner.exe` and
 `start-mining.bat` keep working exactly as before; both read and write the same
 `nember-miner.conf`.
@@ -81,7 +81,7 @@ needs to be installed on Windows itself:
 ```sh
 cd gui
 ./build.sh test      # unit tests (Linux)
-./build.sh windows   # dist/Nember Miner.exe and dist/fake-miner.exe, prints SHA256
+./build.sh windows   # dist/Nember Miner GUI.exe and dist/fake-miner.exe, prints SHA256
 ```
 
 The first run builds the image `nember-gui-builder:1.100.1` from `Dockerfile`.
@@ -96,7 +96,7 @@ MinGW-w64, then `cargo build --locked --release --target x86_64-pc-windows-gnu`.
 
 `examples/fake-miner.rs` pretends to be `nember-miner`: it prints log lines and
 answers the API. Put `dist/fake-miner.exe` into a test folder as
-`nember-miner.exe`, next to `Nember Miner.exe`. The computer name chooses the
+`nember-miner.exe`, next to `Nember Miner GUI.exe`. The computer name chooses the
 situation:
 
 | Computer name | What happens |
@@ -178,6 +178,6 @@ together with code signing: load flags that search only `System32`.
 ## Release
 
 The launcher is a separate download, `nember-miner-gui-X-windows-x64.zip`
-(`Nember Miner.exe`, `nember-miner.exe`, its DLLs, `start-mining.bat`), so the
+(`Nember Miner GUI.exe`, `nember-miner.exe`, its DLLs, `start-mining.bat`), so the
 classic package does not change. Each release lists its SHA256. Before a
 release the `.exe` is checked on VirusTotal.

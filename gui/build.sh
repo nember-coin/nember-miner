@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the Nember Miner GUI in the pinned Docker image (see BUILDING.md).
 #   ./build.sh test     run the tests (Linux)
-#   ./build.sh windows  build "Nember Miner.exe" into dist/
+#   ./build.sh windows  build "Nember Miner GUI.exe" into dist/
 set -e
 cd "$(dirname "$0")"
 IMAGE=nember-gui-builder:1.100.1
@@ -12,10 +12,10 @@ case "$1" in
   windows)
     $RUN cargo build --locked --release --target x86_64-pc-windows-gnu
     mkdir -p dist
-    $RUN cp /target/x86_64-pc-windows-gnu/release/nember-miner-gui.exe "/src/dist/Nember Miner.exe"
+    $RUN cp /target/x86_64-pc-windows-gnu/release/nember-miner-gui.exe "/src/dist/Nember Miner GUI.exe"
     $RUN cargo build --locked --release --target x86_64-pc-windows-gnu --example fake-miner
     $RUN cp /target/x86_64-pc-windows-gnu/release/examples/fake-miner.exe /src/dist/fake-miner.exe
-    sha256sum "dist/Nember Miner.exe" ;;
+    sha256sum "dist/Nember Miner GUI.exe" ;;
   lock) $RUN cargo generate-lockfile ;;
   *) echo "usage: $0 test|windows|lock"; exit 1 ;;
 esac

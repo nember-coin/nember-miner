@@ -12,7 +12,7 @@ fn main() {
             .set("FileDescription", "Nember Miner (graphical launcher for nember-miner)")
             .set("CompanyName", "Nember developers")
             .set("LegalCopyright", "Copyright (c) 2026 Nember developers. MIT license.")
-            .set("OriginalFilename", "Nember Miner.exe");
+            .set("OriginalFilename", "Nember Miner GUI.exe");
         if let Err(e) = res.compile() {
             panic!("could not add the Windows resources: {e}");
         }
