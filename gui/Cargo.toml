@@ -1,0 +1,48 @@
+[package]
+name = "nember-miner-gui"
+version = "0.1.0-beta"
+edition = "2024"
+license = "MIT"
+description = "Graphical launcher for nember-miner: address, pool, Start and Stop"
+repository = "https://github.com/nember-coin/nember-miner"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "nember-miner-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "=0.38.0", default-features = false, features = ["glow", "default_fonts", "accesskit", "clipboard", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sys-locale = "0.3"
+toml = "1"
+ureq = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[features]
+# Test build only (build.sh windows-test): a local fake explorer, fixed at build time. Never released.
+test-hooks = []
