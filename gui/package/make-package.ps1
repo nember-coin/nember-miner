@@ -36,7 +36,10 @@ Get-ChildItem $dir | Format-Table Name, Length -AutoSize | Out-String | Write-Ho
 
 $zip = Join-Path $OutDir "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path $dir -DestinationPath $zip
+# Windows tar (bsdtar) writes "/" in the zip paths; Compress-Archive in PowerShell 5.1
+# writes "\", which unzip on Linux and macOS turns into odd file names.
+& "$env:SystemRoot\System32\tar.exe" -a -c -f $zip -C $work $name
+if ($LASTEXITCODE -ne 0) { throw "tar failed: $LASTEXITCODE" }
 Remove-Item -Recurse -Force $work
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 # LF line ending, so `sha256sum -c` also works on Linux.
