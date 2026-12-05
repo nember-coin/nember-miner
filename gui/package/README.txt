@@ -24,4 +24,7 @@ Help:   #mining-help on the Nember Discord (link in the launcher's Help)
 Nember is experimental software. NEMB may have no value. Mining turns
 electricity into heat; it is not a way to earn money.
 
-Open source, MIT license. Copyright (c) 2026 Nember developers.
+Open source. The launcher (Nember Miner GUI.exe) is MIT licensed,
+Copyright (c) 2026 Nember developers. The miner (nember-miner.exe) is
+GPL-3.0 (LICENSE) with ethash under Apache-2.0 (LICENSE-ethash.txt).
+Libraries inside the launcher: THIRD-PARTY-LICENSES.txt.
