@@ -28,6 +28,9 @@ Nember changes
   and an unused include of an upstream test helper removed); `CMakeLists.txt`
   and `test/` are Nember's own. Upstream build files, tests and bindings are
   left out.
+- `ethash/emberpow-cpp-kawpow.patch` is the EmberPow change as a patch for
+  cpp-kawpow 1.1.0, for pool software with its own KawPow library. Applied to
+  the upstream archive it gives the same 17 test vectors.
 - `ethash/test/emberpow_test.cpp` checks the seed chain, the fixed DAG size
   and 17 hash test vectors copied from the node. CI runs it on Linux and
   Windows; the miner must match the node bit for bit.

@@ -1,0 +1,141 @@
+EmberPow for cpp-kawpow
+=======================
+
+This patch turns cpp-kawpow 1.1.0 (https://github.com/RavenCommunity/cpp-kawpow,
+Apache License 2.0; 1.2.0 has the same two files) into EmberPow, the
+proof-of-work of Nember (NEMB). It is the change in this folder and in the
+Nember node (src/crypto/ethash), for pool software that builds its own KawPow
+library, for example a native kawpow module.
+
+Three changes, nothing else (ProgPoW maths, epoch length 7500 and the header
+format stay the same):
+  - lib/ethash/progpow.cpp: the 15-character signature NEMBER-EMBERPOW
+    instead of Ravencoin's;
+  - lib/ethash/ethash.cpp: the epoch seed chain starts at keccak256("Nember");
+  - lib/ethash/ethash.cpp: the light cache and DAG always have the ethash size
+    of epoch 192 (DAG 2.5 GiB), so they never grow.
+It also drops an include of an upstream test helper that progpow.cpp does not
+use.
+
+Apply in the cpp-kawpow folder (the upstream files have CRLF line endings):
+
+    git apply --ignore-whitespace emberpow-cpp-kawpow.patch
+
+Then check the result against the 17 test vectors in
+test/progpow_test_vectors.hpp (test/emberpow_test.cpp does it), or against a
+Nember node with the getkawpowhash RPC.
+
+--- a/lib/ethash/ethash.cpp
++++ b/lib/ethash/ethash.cpp
+@@ -26,6 +26,9 @@
+ constexpr static int full_dataset_growth = 1 << 23;
+ constexpr static int full_dataset_item_parents = 512;
+ 
++// EmberPow: the DAG never grows. Its size is the ethash size of this epoch (2.5 GiB).
++constexpr static int emberpow_size_epoch = 192;
++
+ // Verify constants:
+ static_assert(sizeof(hash512) == ETHASH_LIGHT_CACHE_ITEM_SIZE, "");
+ static_assert(sizeof(hash1024) == ETHASH_FULL_DATASET_ITEM_SIZE, "");
+@@ -54,13 +57,20 @@
+ }
+ }  // namespace
+ 
++// EmberPow: the seed chain starts at keccak256("Nember") instead of 32 zero bytes.
++static hash256 emberpow_epoch0_seed() noexcept
++{
++    static const char name[] = "Nember";
++    return keccak256(reinterpret_cast<const uint8_t*>(name), sizeof(name) - 1);
++}
++
+ int find_epoch_number(const hash256& seed) noexcept
+ {
+     static constexpr int num_tries = 30000;  // Divisible by 16.
+ 
+     // Thread-local cache of the last search.
+     static thread_local int cached_epoch_number = 0;
+-    static thread_local hash256 cached_seed = {};
++    static thread_local hash256 cached_seed = emberpow_epoch0_seed();
+ 
+     // Load from memory once (memory will be clobbered by keccak256()).
+     const uint32_t seed_part = seed.word32s[0];
+@@ -80,7 +90,7 @@
+     }
+ 
+     // Search for matching seed starting from epoch 0.
+-    s = {};
++    s = emberpow_epoch0_seed();
+     for (int i = 0; i < num_tries; ++i)
+     {
+         if (s.word32s[0] == seed_part)
+@@ -356,7 +366,7 @@
+ 
+ ethash_hash256 ethash_calculate_epoch_seed(int epoch_number) noexcept
+ {
+-    ethash_hash256 epoch_seed = {};
++    ethash_hash256 epoch_seed = emberpow_epoch0_seed();
+     for (int i = 0; i < epoch_number; ++i)
+         epoch_seed = ethash_keccak256_32(epoch_seed.bytes);
+     return epoch_seed;
+@@ -372,7 +382,8 @@
+     static_assert(
+         light_cache_growth % item_size == 0, "light_cache_growth not multiple of item size");
+ 
+-    int num_items_upper_bound = num_items_init + epoch_number * num_items_growth;
++    (void)epoch_number;  // EmberPow: fixed size
++    int num_items_upper_bound = num_items_init + emberpow_size_epoch * num_items_growth;
+     int num_items = ethash_find_largest_prime(num_items_upper_bound);
+     return num_items;
+ }
+@@ -387,7 +398,8 @@
+     static_assert(
+         full_dataset_growth % item_size == 0, "full_dataset_growth not multiple of item size");
+ 
+-    int num_items_upper_bound = num_items_init + epoch_number * num_items_growth;
++    (void)epoch_number;  // EmberPow: fixed size
++    int num_items_upper_bound = num_items_init + emberpow_size_epoch * num_items_growth;
+     int num_items = ethash_find_largest_prime(num_items_upper_bound);
+     return num_items;
+ }
+--- a/lib/ethash/progpow.cpp
++++ b/lib/ethash/progpow.cpp
+@@ -8,7 +8,6 @@
+ #include "endianness.hpp"
+ #include "ethash-internal.hpp"
+ #include "kiss99.hpp"
+-#include "../../test/unittests/helpers.hpp"
+ #include <ethash/keccak.hpp>
+ 
+ #include <array>
+@@ -144,19 +143,20 @@
+     }
+ }
+ 
++// EmberPow: Nember's own 15-character signature instead of Ravencoin's.
+ static const uint32_t ravencoin_kawpow[15] = {
+-        0x00000072, //R
+-        0x00000041, //A
+-        0x00000056, //V
+-        0x00000045, //E
+-        0x0000004E, //N
+-        0x00000043, //C
+-        0x0000004F, //O
+-        0x00000049, //I
+         0x0000004E, //N
+-        0x0000004B, //K
+-        0x00000041, //A
+-        0x00000057, //W
++        0x00000045, //E
++        0x0000004D, //M
++        0x00000042, //B
++        0x00000045, //E
++        0x00000052, //R
++        0x0000002D, //-
++        0x00000045, //E
++        0x0000004D, //M
++        0x00000042, //B
++        0x00000045, //E
++        0x00000052, //R
+         0x00000050, //P
+         0x0000004F, //O
+         0x00000057, //W
