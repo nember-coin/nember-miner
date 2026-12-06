@@ -12,11 +12,12 @@ Linux release; only these scripts are added.
 ## Dashboard
 
 1. **Wallets:** add your Nember address (starts with `N`). If NEMB is not in
-   the coin list, ask mmpOS support to add it; the miner itself ignores the coin.
+   the mmpOS coin list yet, pick RVN (also KawPow) here and in the miner
+   profile. The miner ignores the coin, so only the dashboard shows RVN.
 2. **Pools:** hostname `pool.nember.org` (no `stratum+tcp://`), port `6364`,
-   username `%wallet_address%.%rig_name%`.
-3. **Miner profiles:** platform Linux/mmpOS, miner **Custom**, and as the
-   download URL the `nember-miner-mmpos-X.Y.Z.tar.gz` link from the release page.
+   username `%wallet_address%.%rig_name%` (rig names: letters, digits, `_`, `-`).
+3. **Miner profiles:** the same coin as the wallet, platform Linux / mmpOS,
+   miner **Custom miner**, your Nember pool, and as the custom miner download URL the `nember-miner-mmpos-X.Y.Z.tar.gz` link from the release page.
    Keep the default arguments; extra miner options such as `--gpu-load 70` can
    be added at the end in the advanced settings.
 
