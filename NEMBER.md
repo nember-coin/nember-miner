@@ -207,7 +207,12 @@ options, missing or wrong address, no shell expansion of extra options),
 then 100 s of mining on an isolated testnet through the solo pool: 328 blocks,
 all paid to the test address; `h-stats.sh` gave the hashrate (11.6 MH/s),
 shares, uptime, version, PCI bus and the HiveOS temperature and fan of that
-bus. The API listens only on 127.0.0.1. Not yet run on a real HiveOS rig.
+bus. The API listens only on 127.0.0.1. The same tests passed on a Linux
+server with an RTX 4060 and NVIDIA driver 610.43 (PCI bus 5), and the package
+then mined on the public pool `pool.nember.org:6364`, where its shares were
+accepted. Its memory clock was locked low by another program on that machine,
+so it mined at 1.3 MH/s instead of about 15.8 MH/s; `h-stats.sh` reported
+the same 1.3 MH/s as the miner. Not yet run on a real HiveOS rig.
 
 Mining on the Nember mainnet
 ----------------------------
