@@ -112,7 +112,21 @@ jobs:
           env -u LD_LIBRARY_PATH "$NAME/nember-miner" --version
           tar czf "$NAME.tar.gz" "$NAME"
           sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256sum"
-          rm -rf "$NAME"
+          # HiveOS custom miner (beta): the same binary plus scripts/hiveos.
+          # HiveOS takes the miner name from the archive name before the last
+          # "-" and needs a folder of that name, so the version has no "-".
+          PV=$(tr -d '\r' < ../CMakeLists.txt | sed -nE 's/^set\(PROJECT_VERSION ([0-9]+\.[0-9]+\.[0-9]+)\)$/\1/p')
+          test -n "$PV"
+          H=nember-miner-hiveos
+          mkdir "$H"
+          install -m 755 "$NAME/nember-miner" ../scripts/hiveos/h-config.sh \
+            ../scripts/hiveos/h-run.sh ../scripts/hiveos/h-stats.sh "$H/"
+          sed "s/@VERSION@/$PV/" ../scripts/hiveos/h-manifest.conf > "$H/h-manifest.conf"
+          install -m 644 ../scripts/hiveos/README.md "$NAME/LICENSE" "$NAME/LICENSE-ethash.txt" "$H/"
+          grep -qx "CUSTOM_VERSION=$PV" "$H/h-manifest.conf"
+          tar czf "$H-$PV.tar.gz" --owner=0 --group=0 "$H"
+          sha256sum "$H-$PV.tar.gz" > "$H-$PV.tar.gz.sha256sum"
+          rm -rf "$NAME" "$H"
           ls -lh
 
       - name: Upload
