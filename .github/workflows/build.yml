@@ -126,7 +126,19 @@ jobs:
           grep -qx "CUSTOM_VERSION=$PV" "$H/h-manifest.conf"
           tar czf "$H-$PV.tar.gz" --owner=0 --group=0 "$H"
           sha256sum "$H-$PV.tar.gz" > "$H-$PV.tar.gz.sha256sum"
-          rm -rf "$NAME" "$H"
+          # mmpOS custom miner (beta): the same binary plus scripts/mmpos.
+          # mmpOS names the install folder after the download URL, so the
+          # folder name inside the archive does not matter.
+          M=nember-miner-mmpos
+          mkdir "$M"
+          install -m 755 "$NAME/nember-miner" ../scripts/mmpos/mmp-launch.sh \
+            ../scripts/mmpos/mmp-stats.sh "$M/"
+          sed "s/@VERSION@/$PV/" ../scripts/mmpos/mmp-external.conf > "$M/mmp-external.conf"
+          install -m 644 ../scripts/mmpos/README.md "$NAME/LICENSE" "$NAME/LICENSE-ethash.txt" "$M/"
+          grep -qx "EXTERNAL_VERSION=$PV" "$M/mmp-external.conf"
+          tar czf "$M-$PV.tar.gz" --owner=0 --group=0 "$M"
+          sha256sum "$M-$PV.tar.gz" > "$M-$PV.tar.gz.sha256sum"
+          rm -rf "$NAME" "$H" "$M"
           ls -lh
 
       - name: Upload
