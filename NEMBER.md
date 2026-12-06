@@ -191,6 +191,24 @@ It runs `nember-miner -P stratum+tcp://ADDRESS.NAME@HOST:PORT`, the same
 command you can type yourself; without `-U` or `-G` NVIDIA cards use CUDA and
 AMD cards OpenCL.
 
+HiveOS (beta)
+-------------
+
+From 1.2.7 each release also has `nember-miner-hiveos-X.Y.Z.tar.gz`, a HiveOS
+"Custom miner" package with the same binary and the scripts in
+[`scripts/hiveos/`](scripts/hiveos/README.md) (flight sheet values there).
+It needs NVIDIA driver 570 or newer; HiveOS images up to 0.6-229 ship 550,
+so run `nvidia-driver-update 570` first.
+
+Tested on 2026-12-06 in Ubuntu 22.04 (the base of HiveOS 0.6-229 jammy) with
+an RTX 3050: installed with HiveOS's own `custom-get` from a URL, the flight
+sheet values (pool with and without a scheme, TLS, failover pools, extra
+options, missing or wrong address, no shell expansion of extra options),
+then 100 s of mining on an isolated testnet through the solo pool: 328 blocks,
+all paid to the test address; `h-stats.sh` gave the hashrate (11.6 MH/s),
+shares, uptime, version, PCI bus and the HiveOS temperature and fan of that
+bus. The API listens only on 127.0.0.1. Not yet run on a real HiveOS rig.
+
 Mining on the Nember mainnet
 ----------------------------
 
