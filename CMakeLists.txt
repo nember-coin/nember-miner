@@ -20,7 +20,7 @@ HunterGate(
 )
 
 project(kawpowminer)
-set(PROJECT_VERSION 1.2.7)
+set(PROJECT_VERSION 1.2.8)
 # Name shown on screen, to pools and in the API, and used for the executable.
 # The internal CMake project stays "kawpowminer" (kawpowminer_get_buildinfo).
 set(NEMBER_DISPLAY_NAME "nember-miner")
