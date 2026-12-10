@@ -132,7 +132,8 @@ bool dechunk(const std::string& _in, std::string& _out)
         if (size == 0)
             return true;
         pos = eol + 2;
-        if (pos + size > _in.size())
+        // Compare without adding: a huge chunk size must not wrap pos around.
+        if (pos > _in.size() || size > _in.size() - pos || size > c_maxResponse - _out.size())
             return false;
         _out.append(_in, pos, size);
         pos += size + 2;
