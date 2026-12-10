@@ -478,4 +478,14 @@ mod tests {
         assert!((s.devices[0].power_w - 68.2).abs() < 0.01);
         assert!(parse_stats("garbage").is_none());
     }
+
+    #[test]
+    fn hostile_nesting_is_refused_without_crash() {
+        // Deeply nested input must be rejected, not overflow the stack.
+        let deep = "[".repeat(100_000) + &"]".repeat(100_000);
+        assert!(parse_stats(&deep).is_none());
+        let deep_obj = "{\"result\":".repeat(50_000) + "1" + &"}".repeat(50_000);
+        assert!(parse_stats(&deep_obj).is_none());
+        assert!(crate::blocks::parse(&deep, "Nabc").is_none());
+    }
 }
