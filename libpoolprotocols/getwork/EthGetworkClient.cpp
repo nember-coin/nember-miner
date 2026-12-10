@@ -301,18 +301,30 @@ void EthGetworkClient::handle_read(
                     cnote << " << " << line;
 
                 // Test validity of chunk and process
-                Json::Value jRes;
-                Json::Reader jRdr;
-                if (jRdr.parse(line, jRes))
+                // The parser itself can throw (for example on very deep nesting).
+                try
                 {
-                    // Run in sync so no 2 different async reads may overlap
-                    processResponse(jRes);
+                    Json::Value jRes;
+                    Json::Reader jRdr;
+                    if (jRdr.parse(line, jRes))
+                    {
+                        // Run in sync so no 2 different async reads may overlap
+                        processResponse(jRes);
+                    }
+                    else
+                    {
+                        string what = jRdr.getFormattedErrorMessages();
+                        boost::replace_all(what, "\n", " ");
+                        cwarn << "Got invalid Json message : " << what;
+                    }
                 }
-                else
+                catch (const std::exception& _ex)
                 {
-                    string what = jRdr.getFormattedErrorMessages();
-                    boost::replace_all(what, "\n", " ");
-                    cwarn << "Got invalid Json message : " << what;
+                    cwarn << "Got invalid Json message : " << _ex.what();
+                }
+                catch (...)
+                {
+                    cwarn << "Got invalid Json message";
                 }
 
             }

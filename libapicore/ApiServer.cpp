@@ -876,36 +876,49 @@ void ApiConnection::onRecvSocketDataCompleted(
 
                     if (!line.empty())
                     {
-                        // Test validity of chunk and process
-                        Json::Value jMsg;
+                        // Test validity of chunk and process. The parser itself can
+                        // throw (for example on very deep nesting), so it is inside try.
                         Json::Value jRes;
-                        Json::Reader jRdr;
-                        if (jRdr.parse(line, jMsg))
+                        try
                         {
-                            try
+                            Json::Value jMsg;
+                            Json::Reader jRdr;
+                            if (jRdr.parse(line, jMsg))
                             {
-                                // Run in sync so no 2 different async reads may overlap
-                                processRequest(jMsg, jRes);
+                                try
+                                {
+                                    // Run in sync so no 2 different async reads may overlap
+                                    processRequest(jMsg, jRes);
+                                }
+                                catch (const std::exception& _ex)
+                                {
+                                    jRes = Json::Value();
+                                    jRes["jsonrpc"] = "2.0";
+                                    jRes["id"] = Json::Value::null;
+                                    jRes["error"]["errorcode"] = "500";
+                                    jRes["error"]["message"] = _ex.what();
+                                }
                             }
-                            catch (const std::exception& _ex)
+                            else
                             {
                                 jRes = Json::Value();
                                 jRes["jsonrpc"] = "2.0";
                                 jRes["id"] = Json::Value::null;
-                                jRes["error"]["errorcode"] = "500";
-                                jRes["error"]["message"] = _ex.what();
+                                jRes["error"]["errorcode"] = "-32700";
+                                string what = jRdr.getFormattedErrorMessages();
+                                boost::replace_all(what, "\n", " ");
+                                cwarn << "API : Got invalid Json message " << what;
+                                jRes["error"]["message"] = "Json parse error : " + what;
                             }
                         }
-                        else
+                        catch (...)
                         {
                             jRes = Json::Value();
                             jRes["jsonrpc"] = "2.0";
                             jRes["id"] = Json::Value::null;
                             jRes["error"]["errorcode"] = "-32700";
-                            string what = jRdr.getFormattedErrorMessages();
-                            boost::replace_all(what, "\n", " ");
-                            cwarn << "API : Got invalid Json message " << what;
-                            jRes["error"]["message"] = "Json parse error : " + what;
+                            jRes["error"]["message"] = "Json parse error";
+                            cwarn << "API : Got invalid Json message";
                         }
 
                         // Send response to client

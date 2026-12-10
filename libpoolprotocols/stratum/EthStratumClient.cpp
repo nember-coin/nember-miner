@@ -11,6 +11,12 @@
 
 using boost::asio::ip::tcp;
 
+namespace
+{
+// Longest stratum line accepted from a pool (real jobs are well under 1 KiB).
+constexpr size_t c_maxLineLength = 64 * 1024;
+}  // namespace
+
 EthStratumClient::EthStratumClient(int worktimeout, int responsetimeout)
   : PoolClient(),
     m_worktimeout(worktimeout),
@@ -1333,6 +1339,7 @@ void EthStratumClient::processResponse(Json::Value& responseObject)
 
             if (jPrm.isArray() && !jPrm.empty())
             {
+                const string prevJob = m_current.job;
                 m_current.job = jPrm.get(Json::Value::ArrayIndex(0), "").asString();
 
                 if (m_conn->StratumMode() == EthStratumClient::ETHEREUMSTRATUM)
@@ -1368,23 +1375,19 @@ void EthStratumClient::processResponse(Json::Value& responseObject)
                     arith_uint256 hashTarget = arith_uint256().SetCompact(nBlockTargetBits);
                     std::string sBlockTarget = hashTarget.GetHex();
 
+                    /*
+                    check if the block number is in a valid range
+                    A year has ~31536000 seconds
+                    50 years have ~1576800000
+                    assuming a (very fast) blocktime of 10s:
+                    ==> in 50 years we get 157680000 (=0x9660180) blocks
+                    A negative height arrives here as a huge unsigned value.
+                    */
+                    if (iBlockHeight > 0x9660180)
                     {
-                        try
-                        {
-                            /*
-                            check if the block number is in a valid range
-                            A year has ~31536000 seconds
-                            50 years have ~1576800000
-                            assuming a (very fast) blocktime of 10s:
-                            ==> in 50 years we get 157680000 (=0x9660180) blocks
-                            */
-                            if (iBlockHeight > 0x9660180)
-                                throw new std::exception();
-                        }
-                        catch (const std::exception&)
-                        {
-                            m_current.block = -1;
-                        }
+                        m_current.job = prevJob;
+                        cwarn << "Got mining.notify with an invalid block height. Discarding ...";
+                        return;
                     }
 
                     // coinmine.pl fix
@@ -1736,6 +1739,8 @@ void EthStratumClient::onRecvSocketDataCompleted(
         std::string rx_message(
             boost::asio::buffer_cast<const char*>(m_recvBuffer.data()), bytes_transferred);
         m_recvBuffer.consume(bytes_transferred);
+        // Only the new data can hold a newline the previous search did not find.
+        size_t searchFrom = m_message.size();
         m_message.append(rx_message);
 
         // Process each line in the transmission
@@ -1743,7 +1748,7 @@ void EthStratumClient::onRecvSocketDataCompleted(
         // a single transmission only the last will be dispatched
         m_newjobprocessed = false;
         std::string line;
-        size_t offset = m_message.find("\n");
+        size_t offset = m_message.find("\n", searchFrom);
         while (offset != string::npos)
         {
             if (offset > 0)
@@ -1757,32 +1762,46 @@ void EthStratumClient::onRecvSocketDataCompleted(
                     if (g_logOptions & LOG_JSON)
                         cnote << " << " << line;
 
-                    // Test validity of chunk and process
-                    Json::Value jMsg;
-                    Json::Reader jRdr;
-                    if (jRdr.parse(line, jMsg))
+                    // Test validity of chunk and process. The parser itself can
+                    // throw (for example on very deep nesting), so it is inside try.
+                    try
                     {
-                        try
+                        Json::Value jMsg;
+                        Json::Reader jRdr;
+                        if (jRdr.parse(line, jMsg))
                         {
                             // Run in sync so no 2 different async reads may overlap
                             processResponse(jMsg);
                         }
-                        catch (const std::exception& _ex)
+                        else
                         {
-                            cwarn << "Stratum got invalid Json message : " << _ex.what();
+                            string what = jRdr.getFormattedErrorMessages();
+                            boost::replace_all(what, "\n", " ");
+                            cwarn << "Stratum got invalid Json message : " << what;
                         }
                     }
-                    else
+                    catch (const std::exception& _ex)
                     {
-                        string what = jRdr.getFormattedErrorMessages();
-                        boost::replace_all(what, "\n", " ");
-                        cwarn << "Stratum got invalid Json message : " << what;
+                        cwarn << "Stratum got invalid Json message : " << _ex.what();
+                    }
+                    catch (...)
+                    {
+                        cwarn << "Stratum got invalid Json message";
                     }
                 }
             }
 
             m_message.erase(0, offset + 1);
             offset = m_message.find("\n");
+        }
+
+        // A pool that never ends its line would make the buffer grow without limit.
+        if (m_message.size() > c_maxLineLength)
+        {
+            cwarn << "Stratum line longer than " << c_maxLineLength << " bytes. Disconnecting ...";
+            m_message.clear();
+            m_io_service.post(m_io_strand.wrap(boost::bind(&EthStratumClient::disconnect, this)));
+            return;
         }
 
         // There is a new job - dispatch it

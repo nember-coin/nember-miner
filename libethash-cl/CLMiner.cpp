@@ -317,6 +317,9 @@ void CLMiner::workLoop()
             // no need to read the abort flag.
             m_queue.enqueueReadBuffer(m_searchBuffer, CL_TRUE, offsetof(SearchResults, count),
                 2 * sizeof(results.count), (void*)&results.count);
+            // The kernel counts every hit but stores at most c_maxSearchResults.
+            if (results.count > c_maxSearchResults)
+                results.count = c_maxSearchResults;
             if (results.count)
             {
                 m_queue.enqueueReadBuffer(m_searchBuffer, CL_TRUE, 0,
@@ -442,6 +445,9 @@ void CLMiner::workLoop()
                 m_queue.finish();
                 m_queue.enqueueReadBuffer(m_searchBuffer, CL_TRUE, offsetof(SearchResults, count),
                     2 * sizeof(results.count), (void*)&results.count);
+                // The kernel counts every hit but stores at most c_maxSearchResults.
+                if (results.count > c_maxSearchResults)
+                    results.count = c_maxSearchResults;
                 if (results.count)
                 {
                     m_queue.enqueueReadBuffer(m_searchBuffer, CL_TRUE, 0,
