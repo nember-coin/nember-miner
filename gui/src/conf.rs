@@ -167,7 +167,8 @@ pub fn check_load(raw: &str) -> u8 {
 }
 
 /// The miner's command-line arguments, matching start-mining.bat line by line
-/// plus the read-only local API (for the status) and the GUI's own update check.
+/// plus the read-only local API (for the status), the GUI's own update check and a
+/// longer wait for the pool's answer.
 pub fn miner_args(c: &MinerConf, api_port: u16, classic: bool) -> Vec<String> {
     let login = if c.worker.is_empty() { c.address.clone() } else { format!("{}.{}", c.address, c.worker) };
     let mut a = vec!["-P".to_string(), format!("stratum+tcp://{}@{}", login, c.pool)];
@@ -190,11 +191,19 @@ pub fn miner_args(c: &MinerConf, api_port: u16, classic: bool) -> Vec<String> {
     a.push(crate::miner::HOT_C.to_string());
     a.push("--tstart".into());
     a.push(crate::miner::COOL_C.to_string());
+    // The miner drops the pool when an answer takes over 2 s (its default). A busy solo pool
+    // checks each share on the node, so an answer now and then takes longer, and each drop
+    // costs a reconnect and a "no connection" line. 10 s still notices a dead pool quickly.
+    a.push("--response-timeout".into());
+    a.push(RESPONSE_TIMEOUT_S.to_string());
     if !classic {
         a.push("--nocolor".into());
     }
     a
 }
+
+/// Seconds the miner waits for the pool's answer before it reconnects.
+pub const RESPONSE_TIMEOUT_S: u32 = 10;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -393,12 +402,12 @@ mod tests {
         let c = MinerConf { address: "Naddr".into(), pool: "pool.nember.org:6364".into(), worker: "pc1".into(), load: 70 };
         assert_eq!(
             miner_args(&c, 4321, false).join(" "),
-            "-P stratum+tcp://Naddr.pc1@pool.nember.org:6364 --gpu-load 70 --api-bind 127.0.0.1:-4321 --no-update-check --HWMON 2 --tstop 85 --tstart 70 --nocolor"
+            "-P stratum+tcp://Naddr.pc1@pool.nember.org:6364 --gpu-load 70 --api-bind 127.0.0.1:-4321 --no-update-check --HWMON 2 --tstop 85 --tstart 70 --response-timeout 10 --nocolor"
         );
         let c = MinerConf { worker: String::new(), load: 100, ..c };
         assert_eq!(
             miner_args(&c, 1, true).join(" "),
-            "-P stratum+tcp://Naddr@pool.nember.org:6364 --api-bind 127.0.0.1:-1 --no-update-check --HWMON 1 --tstop 85 --tstart 70"
+            "-P stratum+tcp://Naddr@pool.nember.org:6364 --api-bind 127.0.0.1:-1 --no-update-check --HWMON 1 --tstop 85 --tstart 70 --response-timeout 10"
         );
     }
 
