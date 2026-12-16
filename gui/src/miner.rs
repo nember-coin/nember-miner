@@ -64,6 +64,14 @@ pub fn hint_for(line: &str) -> Option<Hint> {
     }
 }
 
+/// True for a line that shows the pool reached again: the miner logged in or a share was
+/// accepted. A short network break ("No connection. Suspend mining ...") is then over, and
+/// its hint goes away instead of staying until the next start.
+pub fn pool_reached(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    l.contains("authorized worker") || l.contains("**accepted") || l.contains("share accepted")
+}
+
 /// The two lines the miner writes each time this launcher asks for its status (every 2 s).
 /// A plain miner window has none of them, so they are left out of the details and the
 /// copied log. Any other API line (another address, a bad password) is kept.
@@ -133,6 +141,9 @@ impl LogBuf {
             return;
         }
         let line = without_sensors(&line);
+        if self.hint == Some(Hint::NoNet) && pool_reached(&line) {
+            self.hint = None;
+        }
         if let Some(h) = hint_for(&line) {
             // the more serious hint wins
             if self.hint.is_none_or(|old| !old.fatal()) {
@@ -452,6 +463,28 @@ mod tests {
         let out = b.export(addr);
         assert!(!out.contains(addr));
         assert!(out.contains("NQ7x…k3Fa.pc1"));
+    }
+
+    #[test]
+    fn network_hint_goes_when_the_pool_answers_again() {
+        // lines from a real log: a 2 s timeout, reconnect, login and shares
+        let mut b = LogBuf::default();
+        b.push(" X 21:59:47 <unknown> No response received in 2 seconds.".into());
+        b.push(" i 21:59:47 <unknown> No connection. Suspend mining ...".into());
+        assert_eq!(b.hint, Some(Hint::NoNet));
+        b.push(" i 21:59:47 <unknown> Established connection to pool.nember.org [192.168.1.10:6364]".into());
+        assert_eq!(b.hint, Some(Hint::NoNet));
+        b.push(" i 21:59:48 <unknown> Authorized worker Nabc.pc1".into());
+        assert_eq!(b.hint, None);
+        b.push(" i 21:59:49 <unknown> No connection. Suspend mining ...".into());
+        b.push(" i 21:59:56 <unknown> **Accepted 143 ms. pool.nember.org [192.168.1.10:6364]".into());
+        assert_eq!(b.hint, None);
+        // a login refusal is not a login, and other hints stay
+        assert!(!pool_reached(" i 14:02 stratum  Worker not authorized : Invalid address"));
+        let mut b = LogBuf::default();
+        b.push("Worker not authorized : Invalid address".into());
+        b.push(" i 21:59:56 <unknown> **Accepted 143 ms.".into());
+        assert_eq!(b.hint, Some(Hint::Auth));
     }
 
     #[test]
