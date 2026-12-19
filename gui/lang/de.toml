@@ -67,7 +67,7 @@ help_faq = "FAQ"
 help_discord = "In #mining-help fragen"
 help_copy_log = "Log für die Hilfe kopieren"
 help_safety = "Niemand von Nember schreibt dich zuerst an oder fragt nach deinen Wiederherstellungswörtern."
-help_risk = "Experimentelle Software. NEMB hat vielleicht keinen Wert."
+help_risk = "Mining verwandelt Strom in Wärme. Jede Münze wird gemined, nichts wird verkauft."
 
 link_explorer = "Explorer"
 link_guide = "Anleitung"

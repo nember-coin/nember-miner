@@ -10,9 +10,6 @@ NVIDIA cards mine through CUDA, AMD cards through OpenCL (beta).
 - **Guides:** <https://nember.org>
 - **Security problems:** [SECURITY.md](SECURITY.md)
 
-> **Experimental software.** Nember is new, and any coin it produces may be
-> worth nothing.
-
 > **New name from 1.2.7:** the program is now `nember-miner` (`nember-miner.exe`
 > on Windows) instead of `kawpowminer(.exe)`, and it shows
 > `nember-miner 1.2.7` on screen and to the pool. The options are unchanged.

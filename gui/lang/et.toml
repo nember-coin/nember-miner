@@ -67,7 +67,7 @@ help_faq = "KKK"
 help_discord = "Küsi kanalis #mining-help"
 help_copy_log = "Kopeeri logi abi jaoks"
 help_safety = "Keegi Nemberist ei kirjuta sulle esimesena ega küsi sinu taastesõnu."
-help_risk = "Eksperimentaalne tarkvara. NEMB-il ei pruugi olla väärtust."
+help_risk = "Kaevandamine muudab elektri soojuseks. Iga münt on kaevandatud, midagi ei müüda."
 
 link_explorer = "Plokibrauser"
 link_guide = "Juhend"
