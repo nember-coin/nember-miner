@@ -52,7 +52,7 @@ Nember changes
   this, the miner did not even start on a computer without an NVIDIA driver,
   so AMD-only computers could not use the release packages.
 - OpenCL platforms: AMD's own OpenCL, Mesa Clover and NVIDIA as upstream, and
-  also Mesa **rusticl** (experimental, with a warning). The miner warns when
+  also Mesa **rusticl** (not yet stable, with a warning). The miner warns when
   the driver reports a single-buffer limit below the DAG size, and says which
   settings to try when creating the DAG fails.
 - Linux: NVRTC (compiles the CUDA kernel at run time) is linked statically
@@ -135,7 +135,7 @@ real AMD card has run it yet. Results from RX 470–580 owners are welcome.
 - **Linux driver:** current ROCm does not support RX 470–580. Use AMD's legacy
   OpenCL from AMDGPU-PRO 23.20 (`amdgpu-install --opencl=legacy --headless
   --no-dkms`), which is what Linux mining systems used. Mesa rusticl
-  (`RUSTICL_ENABLE=radeonsi`) is accepted but experimental; Mesa Clover works
+  (`RUSTICL_ENABLE=radeonsi`) is accepted but not yet stable; Mesa Clover works
   but is very slow. The OpenCL loader is built into the miner, so only the
   driver itself is needed.
 - **Speed:** other KAWPOW miners get about 11–13 MH/s on an RX 570/580. This
@@ -234,5 +234,3 @@ the testnet) and point the miner at it.
 
 (`-U` = NVIDIA/CUDA only, `-G` = AMD/OpenCL only; without either the miner
 uses every card it finds.)
-
-Experimental software. Any coin it produces may be worth nothing.

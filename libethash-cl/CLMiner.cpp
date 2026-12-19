@@ -520,7 +520,7 @@ void CLMiner::enumDevices(std::map<string, DeviceDescriptor>& _DevicesCollection
             // Nember: Mesa's newer OpenCL driver. Treated like Clover (plain
             // OpenCL, no AMD extensions). AMD's own OpenCL is recommended.
             platformType = ClPlatformTypeEnum::Clover;
-            std::cerr << "Platform rusticl (Mesa) is experimental. For RX 470-580 on Linux, "
+            std::cerr << "Platform rusticl (Mesa) is not yet stable. For RX 470-580 on Linux, "
                          "AMD's legacy OpenCL (amdgpu-install --opencl=legacy) is recommended."
                       << std::endl;
         }

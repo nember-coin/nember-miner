@@ -21,8 +21,7 @@ listed on the release page. The launcher never downloads anything itself.
 Guide:  https://nember.org/docs/mining/
 Help:   #mining-help on the Nember Discord (link in the launcher's Help)
 
-Nember is experimental software. NEMB may have no value. Mining turns
-electricity into heat; it is not a way to earn money.
+Mining turns electricity into heat; it is not a way to earn money.
 
 Open source. The launcher (Nember Miner GUI.exe) is MIT licensed,
 Copyright (c) 2026 Nember developers. The miner (nember-miner.exe) is
