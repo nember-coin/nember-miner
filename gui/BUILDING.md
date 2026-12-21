@@ -240,9 +240,10 @@ Checked (22 December 2026, Windows 11):
   backup gets the right login and password.
 - Release build with an RTX 3050 on a real shared pool, about 2 minutes: 11 shares
   accepted, 0 rejected, no visible difference in speed with and without the widget.
-- Windows Defender removed one test build with the machine-learning verdict
-  `Trojan:Win32/Bearfoos.A!ml` while it was running. The next test build and the
-  release build scan clean.
+- Not solved: Windows Defender's machine-learning check removes both the test build
+  and the release build as `Trojan:Win32/Bearfoos.A!ml`, minutes after a manual scan
+  found nothing (signatures 1.467.106.0). A clean manual scan proves little here.
+  Do not release before Microsoft has cleared the file.
 
 Not yet checked: Win+D, two monitors with different scaling, several cards.
 
