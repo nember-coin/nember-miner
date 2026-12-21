@@ -9,6 +9,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod look;
 mod blocks;
 mod conf;
 mod i18n;
@@ -31,6 +32,9 @@ use update::Notice;
 const GUI_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // Brand colours (CLAUDE.md, "Bränd")
+/// The window behind everything, as in the web wallet.
+const BACK: Color32 = COAL_3;
+const EMBER_HI: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x4D);
 const COAL: Color32 = Color32::from_rgb(0x14, 0x16, 0x1A);
 const COAL_2: Color32 = Color32::from_rgb(0x1D, 0x20, 0x26);
 const COAL_3: Color32 = Color32::from_rgb(0x0E, 0x0F, 0x12);
@@ -154,6 +158,9 @@ struct App {
     show_help: bool,
     toast: Option<(String, bool, Instant)>,
     logo: Option<egui::TextureHandle>,
+    coin: Option<egui::TextureHandle>,
+    /// Middle of the coin or the speed, measured each frame: the glow sits behind it.
+    hero_at: egui::Pos2,
     autostart_on: bool,
     /// "Blocks found" from the explorer.
     blocks: blocks::Poller,
@@ -219,11 +226,15 @@ impl App {
                 (PoolChoice::Pick, gconf.custom_pool.clone())
             }
         };
-        let logo = image::load_from_memory(include_bytes!("../assets/coin64.png")).ok().map(|i| {
-            let i = i.to_rgba8();
+        let picture = |name: &str, png: &[u8]| {
+            let i = image::load_from_memory(png).ok()?.to_rgba8();
             let size = [i.width() as usize, i.height() as usize];
-            cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, i.as_raw()), egui::TextureOptions::LINEAR)
-        });
+            // mipmaps: the coin is drawn much smaller than its picture
+            let how = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+            Some(cc.egui_ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, i.as_raw()), how))
+        };
+        let logo = picture("logo", include_bytes!("../assets/coin64.png"));
+        let coin = picture("coin", include_bytes!("../assets/coin256.png"));
         let miner_version = miner::miner_version(&exe_dir);
         let notice = Arc::new(Mutex::new(None));
         {
@@ -290,6 +301,8 @@ impl App {
             show_help: false,
             toast,
             logo,
+            coin,
+            hero_at: egui::pos2(220.0, 130.0),
             autostart_on: platform::autostart_enabled(),
             blocks,
             _single: single,
@@ -574,7 +587,7 @@ fn setup_style(ctx: &egui::Context) {
         .into();
         s.spacing.item_spacing = Vec2::new(8.0, 8.0);
         s.spacing.button_padding = Vec2::new(10.0, 5.0);
-        s.spacing.interact_size.y = 30.0;
+        s.spacing.interact_size.y = 32.0;
         s.spacing.slider_width = 300.0;
         let v = &mut s.visuals;
         *v = egui::Visuals::dark();
@@ -584,12 +597,13 @@ fn setup_style(ctx: &egui::Context) {
         v.faint_bg_color = COAL_2;
         v.override_text_color = Some(SNOW);
         v.hyperlink_color = FROST;
-        v.selection.bg_fill = AMBER.linear_multiply(0.45);
-        v.selection.stroke = Stroke::new(1.0, AMBER);
+        v.selection.bg_fill = GLOW.linear_multiply(0.55);
+        v.selection.stroke = Stroke::new(1.0, GLOW);
+        v.handle_shape = egui::style::HandleShape::Circle;
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, SLATE);
         v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, SNOW);
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-            w.corner_radius = CornerRadius::same(6);
+            w.corner_radius = CornerRadius::same(10);
             w.fg_stroke = Stroke::new(1.0, SNOW);
         }
         v.widgets.inactive.bg_fill = COAL_2;
@@ -601,7 +615,9 @@ fn setup_style(ctx: &egui::Context) {
         v.widgets.active.bg_fill = SLATE;
         v.widgets.active.weak_bg_fill = SLATE;
         v.widgets.active.bg_stroke = Stroke::new(1.0, AMBER);
-        v.text_edit_bg_color = Some(COAL_2);
+        v.text_edit_bg_color = Some(COAL);
+        v.window_corner_radius = CornerRadius::same(12);
+        v.menu_corner_radius = CornerRadius::same(12);
     });
 }
 
@@ -625,29 +641,6 @@ fn short_gpu(name: &str) -> String {
     }
     let s = words.join(" ");
     if s.is_empty() { name.to_string() } else { s }
-}
-
-fn section(ui: &mut egui::Ui, fill: Color32, stroke: Color32, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        });
-}
-
-fn metric(ui: &mut egui::Ui, label: &str, value: &str, color: Color32, tip: Option<&str>) {
-    let r = egui::Frame::new().fill(COAL_2).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(label).small().color(SNOW_DIM));
-        ui.label(RichText::new(value).size(16.0).family(FontFamily::Name("medium".into())).color(color));
-    });
-    if let Some(t) = tip {
-        r.response.on_hover_text(t);
-    }
 }
 
 impl eframe::App for App {
@@ -708,10 +701,11 @@ impl eframe::App for App {
 
         // ---------------------------------------------------------------- header
         let mut lang_changed = None;
-        egui::Panel::top("header").frame(egui::Frame::new().fill(COAL).inner_margin(Margin::symmetric(14, 10)).stroke(Stroke::new(1.0, SLATE))).show(ui, |ui| {
+        look::backdrop(ui, self.hero_at, stats.as_ref().is_some_and(|s| s.hashrate > 0.0) && self.miner.is_some());
+        egui::Panel::top("header").show_separator_line(false).frame(egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 4 })).show(ui, |ui| {
             ui.horizontal(|ui| {
                 if let Some(t) = &self.logo {
-                    ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(28.0)));
+                    ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(30.0)));
                 }
                 // The title column gets what the language menu and Help leave, and cuts its text
                 // instead of running under them. Their width is measured on the previous frame.
@@ -726,12 +720,12 @@ impl eframe::App for App {
                         .on_hover_text(format!("Nember Miner GUI {GUI_VERSION}\nnember-miner {full}"));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let help = ui.selectable_label(self.show_help, RichText::new(format!("?  {}", tr.t("help"))));
+                    let help = ui.selectable_label(self.show_help, RichText::new(format!("? {}", tr.t("help"))));
                     if help.clicked() {
                         self.show_help = !self.show_help;
                     }
                     let cur = LANGS.iter().find(|l| l.code == tr.code).unwrap_or(&LANGS[0]);
-                    let lang_combo = egui::ComboBox::from_id_salt("lang").selected_text(cur.name).width(112.0).show_ui(ui, |ui| {
+                    let lang_combo = egui::ComboBox::from_id_salt("lang").selected_text(cur.name).width(96.0).show_ui(ui, |ui| {
                         for l in LANGS {
                             let label = if l.reviewed { l.name.to_string() } else { format!("{} ({})", l.name, tr.t("beta")) };
                             if ui.selectable_label(l.code == tr.code, label).clicked() && l.code != tr.code {
@@ -768,7 +762,7 @@ impl eframe::App for App {
                 }
             };
             if let (Some(text), Some(url)) = (text, url) {
-                egui::Panel::top("update").frame(egui::Frame::new().fill(fill).inner_margin(Margin::symmetric(14, 7))).show(ui, |ui| {
+                egui::Panel::top("update").show_separator_line(false).frame(look::card_frame(fill, fg.linear_multiply(0.4)).inner_margin(Margin::symmetric(14, 8)).outer_margin(Margin::symmetric(16, 6))).show(ui, |ui| {
                     // The button first, so a long text wraps beside it instead of covering it.
                     let button = egui::Button::new(RichText::new(tr.t("download")).color(COAL)).fill(fg).wrap_mode(egui::TextWrapMode::Extend);
                     egui::Sides::new().shrink_left().wrap_mode(egui::TextWrapMode::Wrap).show(
@@ -787,34 +781,38 @@ impl eframe::App for App {
         // ---------------------------------------------------------------- help
         let mut copy_log = false;
         if self.show_help {
-            egui::Panel::top("help").frame(egui::Frame::new().fill(COAL_2).inner_margin(Margin::symmetric(14, 10)).stroke(Stroke::new(1.0, SLATE))).show(ui, |ui| {
-                ui.label(RichText::new(tr.t("help_title")).family(FontFamily::Name("medium".into())).size(15.0));
-                for k in ["help_1", "help_2", "help_3"] {
-                    ui.label(tr.t(k));
-                }
-                ui.add_space(4.0);
-                ui.label(RichText::new(tr.t("help_blocks_q")).family(FontFamily::Name("medium".into())));
-                ui.label(RichText::new(tr.t("help_blocks_a")).color(SNOW_DIM));
-                ui.add_space(2.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.link(tr.t("help_guide")).clicked() {
-                        platform::open_url(GUIDE);
+            egui::Panel::top("help").show_separator_line(false).frame(look::card_frame(COAL_2, look::LINE).outer_margin(Margin::symmetric(16, 6))).show(ui, |ui| {
+                // on a low window the help scrolls and leaves room for the rest
+                let room = (ctx.content_rect().height() * 0.42).max(180.0);
+                egui::ScrollArea::vertical().id_salt("help").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.label(RichText::new(tr.t("help_title")).family(FontFamily::Name("medium".into())).size(15.0));
+                    for k in ["help_1", "help_2", "help_3"] {
+                        ui.label(tr.t(k));
                     }
-                    ui.label("·");
-                    if ui.link(tr.t("help_faq")).clicked() {
-                        platform::open_url(FAQ);
-                    }
-                    ui.label("·");
-                    if ui.link(tr.t("help_discord")).clicked() {
-                        platform::open_url(DISCORD);
-                    }
-                    ui.label("·");
-                    if ui.link(tr.t("help_copy_log")).clicked() {
-                        copy_log = true;
-                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(tr.t("help_blocks_q")).family(FontFamily::Name("medium".into())));
+                    ui.label(RichText::new(tr.t("help_blocks_a")).color(SNOW_DIM));
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.link(tr.t("help_guide")).clicked() {
+                            platform::open_url(GUIDE);
+                        }
+                        ui.label("·");
+                        if ui.link(tr.t("help_faq")).clicked() {
+                            platform::open_url(FAQ);
+                        }
+                        ui.label("·");
+                        if ui.link(tr.t("help_discord")).clicked() {
+                            platform::open_url(DISCORD);
+                        }
+                        ui.label("·");
+                        if ui.link(tr.t("help_copy_log")).clicked() {
+                            copy_log = true;
+                        }
+                    });
+                    ui.label(RichText::new(tr.t("help_safety")).small().color(AMBER));
+                    ui.label(RichText::new(tr.t("help_risk")).small().color(SNOW_DIM));
                 });
-                ui.label(RichText::new(tr.t("help_safety")).small().color(AMBER));
-                ui.label(RichText::new(tr.t("help_risk")).small().color(SNOW_DIM));
             });
         }
 
@@ -823,11 +821,9 @@ impl eframe::App for App {
             AddressCheck::Mainnet(a) => format!("{EXPLORER}address/{a}"),
             _ => EXPLORER.to_string(),
         };
-        // Footer: a hairline on top only (no box), small links split by dim dots,
+        // Footer: small links split by dim dots,
         // and on the right either a short notice ("Settings saved") or the licence.
-        egui::Panel::bottom("footer").frame(egui::Frame::new().fill(COAL).inner_margin(Margin { left: 16, right: 16, top: 11, bottom: 12 })).show(ui, |ui| {
-            let top = ui.max_rect().top() - 11.0;
-            ui.painter().hline(ui.max_rect().x_range().expand(16.0), top, Stroke::new(1.0, SLATE));
+        egui::Panel::bottom("footer").show_separator_line(false).frame(egui::Frame::new().inner_margin(Margin { left: 20, right: 20, top: 6, bottom: 10 })).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 let links = [("nember.org".to_string(), SITE), (tr.t("link_explorer").to_string(), explorer.as_str()), (tr.t("link_guide").to_string(), GUIDE)];
@@ -857,15 +853,57 @@ impl eframe::App for App {
         let mut do_stop = false;
         let mut settings_changed = false;
         let mut gui_changed = false;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(COAL).inner_margin(Margin::symmetric(16, 12))).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.add_enabled_ui(!running, |ui| {
+        // Start / Stop stays in sight, whatever is open above it.
+        egui::Panel::bottom("action").show_separator_line(false).frame(egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 10, bottom: 8 })).show(ui, |ui| {
+            look::column(ui, |ui| {
+                let ready = running || self.valid_conf().is_some();
+                if look::main_button(ui, &tr.t(if running { "stop" } else { "start" }), !running, ready).clicked() && ready {
+                    (do_start, do_stop) = (!running, running);
+                }
+            });
+        });
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 0 })).show(ui, |ui| {
+            let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| look::column(ui, |ui| {
+                self.hero(ui, tr, stats.as_ref());
+
+                // hints and errors
+                let mut hint_text = None;
+                if self.missing_exe {
+                    hint_text = Some(tr.t("hint_missing_exe"));
+                } else if let Some(e) = &self.start_error {
+                    hint_text = Some(e.clone());
+                } else if self.heat_now && self.miner.is_some() {
+                    hint_text = Some(tr.f("hint_too_hot", &[("stop", &miner::HOT_C.to_string())]));
+                } else if let Some(h) = hint {
+                    // cleared at every start, so a hint here belongs to this run
+                    hint_text = Some(tr.t(h.key()));
+                }
+                if let Some(t) = hint_text {
+                    look::card_frame(Color32::from_rgb(0x2A, 0x18, 0x10), GLOW.linear_multiply(0.5)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(t).color(SNOW));
+                        ui.horizontal(|ui| {
+                            if ui.link(tr.t("hint_open_faq")).clicked() {
+                                platform::open_url(if self.missing_exe { FAQ_SAFETY } else { FAQ });
+                            }
+                            ui.label("·");
+                            if ui.link(tr.t("help_discord")).clicked() {
+                                platform::open_url(DISCORD);
+                            }
+                        });
+                    });
+                }
+
+                if running {
+                    self.live_card(ui, tr, stats.as_ref(), &explorer);
+                    self.locked_card(ui, tr);
+                } else {
                     // address
                     let addr_label = ui.label(RichText::new(tr.t("address_label")).color(SNOW_DIM)).id;
                     let check = conf::check_address(&self.address);
                     ui.horizontal(|ui| {
                         let w = ui.available_width() - 80.0;
-                        let r = ui.add(egui::TextEdit::singleline(&mut self.address).align(egui::Align2::LEFT_CENTER).hint_text(tr.t("address_hint")).font(TextStyle::Monospace).desired_width(w).char_limit(64)).labelled_by(addr_label);
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.address).align(egui::Align2::LEFT_CENTER).margin(Margin::symmetric(12, 9)).hint_text(tr.t("address_hint")).font(TextStyle::Monospace).desired_width(w).char_limit(64)).labelled_by(addr_label);
                         if r.changed() {
                             settings_changed = true;
                             self.restored = false;
@@ -882,21 +920,18 @@ impl eframe::App for App {
                     };
                     if let Some(m) = msg {
                         ui.label(RichText::new(m).small().color(GLOW));
-                    } else if self.restored && !running {
+                    } else if self.restored {
                         ui.label(RichText::new(tr.t("settings_restored")).small().color(FROST));
                     }
                     ui.add_space(4.0);
 
-                    // While mining only the pool in use is shown (below), not the whole choice.
-                    if !running {
-                        let (s, g) = self.pool_ui(ui, tr);
-                        settings_changed |= s;
-                        gui_changed |= g;
-                        ui.add_space(4.0);
-                    }
+                    let (s, g) = self.pool_ui(ui, tr);
+                    settings_changed |= s;
+                    gui_changed |= g;
+                    ui.add_space(4.0);
 
                     let worker_label = ui.label(RichText::new(tr.t("worker_label")).color(SNOW_DIM)).id;
-                    if ui.add(egui::TextEdit::singleline(&mut self.worker).align(egui::Align2::LEFT_CENTER).hint_text("livingroom").desired_width(f32::INFINITY).char_limit(32)).labelled_by(worker_label).changed() {
+                    if ui.add(egui::TextEdit::singleline(&mut self.worker).align(egui::Align2::LEFT_CENTER).margin(Margin::symmetric(12, 9)).hint_text("livingroom").desired_width(f32::INFINITY).char_limit(32)).labelled_by(worker_label).changed() {
                         settings_changed = true;
                     }
                     if !self.worker.is_empty() && conf::check_worker(&self.worker).is_empty() {
@@ -913,112 +948,38 @@ impl eframe::App for App {
                         settings_changed = true;
                     }
                     ui.label(RichText::new(tr.t("load_hint")).small().color(SNOW_DIM));
-                });
-                if running {
-                    ui.label(RichText::new(tr.t("locked_while_mining")).small().color(SNOW_DIM));
+                    blocks_strip(ui, tr, &self.blocks.state(), false, &explorer);
+                    ui.add_space(4.0);
                 }
-                ui.add_space(6.0);
-
-                // Start / Stop
-                let can_start = self.valid_conf().is_some();
-                let (label, fill, fg) = if running { (tr.t("stop"), Color32::TRANSPARENT, SNOW) } else { (tr.t("start"), AMBER, COAL) };
-                let text = RichText::new(label).size(16.0).family(FontFamily::Name("medium".into())).color(fg);
-                let btn = egui::Button::new((egui::Atom::grow(), text, egui::Atom::grow()))
-                    .fill(if !running && !can_start { AMBER.linear_multiply(0.35) } else { fill })
-                    .stroke(if running { Stroke::new(1.0, SLATE) } else { Stroke::NONE })
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(Vec2::new(ui.available_width(), 46.0));
-                let r = ui.add(btn);
-                if r.clicked() {
-                    if running {
-                        do_stop = true;
-                    } else if can_start {
-                        do_start = true;
-                    }
-                }
-                ui.add_space(4.0);
-
-                // status
-                section(ui, COAL, SLATE, |ui| {
-                    let (dot, text) = status_line(self, tr, stats.as_ref());
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 4.5, dot);
-                        ui.add(egui::Label::new(text).wrap());
-                    });
-                    if let (Some(s), true) = (&stats, self.miner.is_some()) {
-                        let t = s.runtime_s / 60;
-                        let time = if t >= 60 { tr.f("time_hm", &[("h", &(t / 60).to_string()), ("m", &(t % 60).to_string())]) } else { tr.f("time_m", &[("m", &t.to_string())]) };
-                        ui.label(RichText::new(tr.f("running_for", &[("time", &time)])).small().color(SNOW_DIM));
-                    }
-                    if running {
-                        self.pool_strip(ui, tr, stats.as_ref());
-                    }
-                    let dash = "–".to_string();
-                    let card_hot = self.miner.is_some() && stats.as_ref().is_some_and(|s| s.devices.iter().any(|d| d.hot()));
-                    let (speed, card_name, card_val, shares) = match &stats {
-                        Some(s) if self.miner.is_some() => {
-                            let d = s.devices.first();
-                            let name = if s.devices.len() > 1 { format!("{} × GPU", s.devices.len()) } else { d.map(|d| short_gpu(&d.name)).unwrap_or_else(|| tr.t("card")) };
-                            let val = d.map(|d| match (d.temp_c > 0, d.power_w > 0.0) {
-                                (true, true) => format!("{} °C · {:.0} W", d.temp_c, d.power_w),
-                                (true, false) => format!("{} °C", d.temp_c),
-                                _ => dash.clone(),
-                            }).unwrap_or(dash.clone());
-                            let speed = if s.hashrate > 0.0 { format_hashrate(s.hashrate) } else { dash.clone() };
-                            (speed, name, val, format!("{} / {}", s.accepted, s.rejected))
-                        }
-                        _ => (dash.clone(), tr.t("card"), dash.clone(), dash.clone()),
-                    };
-                    ui.columns(3, |c| {
-                        let heat_tip = tr.f("temp_tip", &[("stop", &miner::HOT_C.to_string()), ("resume", &miner::COOL_C.to_string())]);
-                        metric(&mut c[0], &tr.t("speed"), &speed, SNOW, None);
-                        metric(&mut c[1], &card_name, &card_val, if card_hot { HOT } else { SNOW }, Some(&heat_tip));
-                        metric(&mut c[2], &tr.t("shares"), &shares, SNOW, Some(&tr.t("shares_tip")));
-                    });
-                    if let Some(s) = &stats {
-                        if s.devices.len() > 1 && self.miner.is_some() {
-                            for d in &s.devices {
-                                let mut line = format!("{}  ·  {}", short_gpu(&d.name), format_hashrate(d.hashrate));
-                                if d.temp_c > 0 { line += &format!("  ·  {} °C", d.temp_c); }
-                                if d.power_w > 0.0 { line += &format!("  ·  {:.0} W", d.power_w); }
-                                ui.label(RichText::new(line).small().color(if d.hot() { HOT } else { SNOW_DIM }));
-                            }
-                        }
-                    }
-                    if self.heat_pauses > 0 && !self.heat_now && self.miner.is_some() {
-                        ui.label(RichText::new(tr.f("heat_note", &[("count", &self.heat_pauses.to_string())])).small().color(AMBER));
-                    }
-                    blocks_strip(ui, tr, &self.blocks.state(), running, &explorer);
-                });
-
-                // hints and errors
-                let mut hint_text = None;
-                if self.missing_exe {
-                    hint_text = Some(tr.t("hint_missing_exe"));
-                } else if let Some(e) = &self.start_error {
-                    hint_text = Some(e.clone());
-                } else if self.heat_now && self.miner.is_some() {
-                    hint_text = Some(tr.f("hint_too_hot", &[("stop", &miner::HOT_C.to_string())]));
-                } else if let Some(h) = hint {
-                    // cleared at every start, so a hint here belongs to this run
-                    hint_text = Some(tr.t(h.key()));
-                }
-                if let Some(t) = hint_text {
-                    section(ui, Color32::from_rgb(0x2A, 0x18, 0x10), GLOW.linear_multiply(0.5), |ui| {
-                        ui.label(RichText::new(t).color(SNOW));
-                        ui.horizontal(|ui| {
-                            if ui.link(tr.t("hint_open_faq")).clicked() {
-                                platform::open_url(if self.missing_exe { FAQ_SAFETY } else { FAQ });
-                            }
-                            ui.label("·");
-                            if ui.link(tr.t("help_discord")).clicked() {
-                                platform::open_url(DISCORD);
+                // options
+                look::card(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = 22.0;
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_enabled_ui(!running, |ui| {
+                            if ui.checkbox(&mut self.gconf.classic_window, tr.t("classic_window")).on_hover_text(tr.t("classic_window_tip")).changed() {
+                                gui_changed = true;
                             }
                         });
+                        if platform::AUTOSTART_SUPPORTED {
+                            let mut on = self.autostart_on;
+                            if ui.checkbox(&mut on, tr.t("start_with_windows")).changed() && platform::set_autostart(on) {
+                                self.autostart_on = on;
+                                self.gconf.start_with_windows = on;
+                                gui_changed = true;
+                            }
+                        }
                     });
-                }
-
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.checkbox(&mut self.gconf.widget, tr.t("widget_show")).changed() {
+                            gui_changed = true;
+                        }
+                        if self.gconf.widget {
+                            gui_changed |= ui.checkbox(&mut self.gconf.widget_on_top, tr.t("widget_on_top")).changed();
+                            gui_changed |= ui.checkbox(&mut self.gconf.widget_large, tr.t("widget_large")).changed();
+                        }
+                    });
+                });
                 // details
                 ui.horizontal_wrapped(|ui| {
                     let label = if self.gconf.show_details { tr.t("hide_details") } else { tr.t("show_details") };
@@ -1030,33 +991,9 @@ impl eframe::App for App {
                         copy_log = true;
                     }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_enabled_ui(!running, |ui| {
-                        if ui.checkbox(&mut self.gconf.classic_window, tr.t("classic_window")).on_hover_text(tr.t("classic_window_tip")).changed() {
-                            gui_changed = true;
-                        }
-                    });
-                    if platform::AUTOSTART_SUPPORTED {
-                        let mut on = self.autostart_on;
-                        if ui.checkbox(&mut on, tr.t("start_with_windows")).changed() && platform::set_autostart(on) {
-                            self.autostart_on = on;
-                            self.gconf.start_with_windows = on;
-                            gui_changed = true;
-                        }
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui.checkbox(&mut self.gconf.widget, tr.t("widget_show")).changed() {
-                        gui_changed = true;
-                    }
-                    if self.gconf.widget {
-                        gui_changed |= ui.checkbox(&mut self.gconf.widget_on_top, tr.t("widget_on_top")).changed();
-                        gui_changed |= ui.checkbox(&mut self.gconf.widget_large, tr.t("widget_large")).changed();
-                    }
-                });
                 if self.gconf.show_details {
                     let classic = self.miner.as_ref().is_some_and(|m| m.classic);
-                    egui::Frame::new().fill(COAL_3).stroke(Stroke::new(1.0, SLATE)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(8)).show(ui, |ui| {
+                    egui::Frame::new().fill(COAL_3).stroke(Stroke::new(1.0, look::LINE)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(8)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let log = self.log.lock().unwrap();
                         if classic {
@@ -1081,7 +1018,9 @@ impl eframe::App for App {
                         }
                     });
                 }
-            });
+                ui.add_space(16.0);
+            }));
+            look::fade_bottom(ui, scroll.inner_rect);
         });
 
         self.show_widget(ctx, tr, stats.as_ref());
@@ -1131,23 +1070,21 @@ impl App {
     fn pool_ui(&mut self, ui: &mut egui::Ui, tr: &Tr) -> (bool, bool) {
         let (mut settings, mut gui) = (false, false);
         ui.label(RichText::new(tr.t("pool_label")).color(SNOW_DIM));
-        ui.horizontal_wrapped(|ui| {
-            for (choice, key, name) in [(PoolChoice::Auto, "pool_auto", "auto"), (PoolChoice::Pick, "pool_pick", "pick"), (PoolChoice::Own, "pool_own", "own")] {
-                if ui.radio(self.pool_choice == choice, tr.t(key)).clicked() && self.pool_choice != choice {
-                    // The list opens on the pool that was about to be used.
-                    if choice == PoolChoice::Pick {
-                        if let Some(p) = self.chosen().or_else(|| self.ranked(self.kind()).first().copied()) {
-                            self.gconf.pool_pick = p.id.to_string();
-                        }
-                    }
-                    self.pool_choice = choice;
-                    self.gconf.pool_mode = name.to_string();
-                    (settings, gui) = (true, true);
+        let choices = [(PoolChoice::Auto, "pool_auto", "auto"), (PoolChoice::Pick, "pool_pick", "pick"), (PoolChoice::Own, "pool_own", "own")];
+        let items = choices.map(|(choice, key, _)| (self.pool_choice == choice, tr.t(key)));
+        if let Some((choice, _, name)) = look::segments(ui, &items).map(|i| choices[i]).filter(|c| c.0 != self.pool_choice) {
+            // The list opens on the pool that was about to be used.
+            if choice == PoolChoice::Pick {
+                if let Some(p) = self.chosen().or_else(|| self.ranked(self.kind()).first().copied()) {
+                    self.gconf.pool_pick = p.id.to_string();
                 }
             }
-        });
+            self.pool_choice = choice;
+            self.gconf.pool_mode = name.to_string();
+            (settings, gui) = (true, true);
+        }
         if self.pool_choice == PoolChoice::Own {
-            if ui.add(egui::TextEdit::singleline(&mut self.own_pool).align(egui::Align2::LEFT_CENTER).hint_text(tr.t("pool_own_hint")).desired_width(f32::INFINITY)).changed() {
+            if ui.add(egui::TextEdit::singleline(&mut self.own_pool).align(egui::Align2::LEFT_CENTER).margin(Margin::symmetric(12, 9)).hint_text(tr.t("pool_own_hint")).desired_width(f32::INFINITY)).changed() {
                 (settings, gui) = (true, true);
             }
             if conf::check_pool(&self.own_pool).is_none() {
@@ -1156,24 +1093,21 @@ impl App {
             return (settings, gui);
         }
 
-        section(ui, COAL, SLATE, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (solo, key) in [(false, "pool_shared"), (true, "pool_solo")] {
-                    if ui.selectable_label(self.gconf.pool_solo == solo, tr.t(key)).clicked() && self.gconf.pool_solo != solo {
-                        self.gconf.pool_solo = solo;
-                        if let Some(p) = self.ranked(self.kind()).first() {
-                            self.gconf.pool_pick = p.id.to_string();
-                        }
-                        (settings, gui) = (true, true);
-                    }
+        look::card(ui, |ui| {
+            let items = [(!self.gconf.pool_solo, tr.t("pool_shared")), (self.gconf.pool_solo, tr.t("pool_solo"))];
+            if let Some(solo) = look::segments(ui, &items).map(|i| i == 1).filter(|solo| *solo != self.gconf.pool_solo) {
+                self.gconf.pool_solo = solo;
+                if let Some(p) = self.ranked(self.kind()).first() {
+                    self.gconf.pool_pick = p.id.to_string();
                 }
-            });
+                (settings, gui) = (true, true);
+            }
             ui.label(RichText::new(tr.t(if self.gconf.pool_solo { "pool_solo_hint" } else { "pool_shared_hint" })).small().color(SNOW_DIM));
 
             if self.pool_choice == PoolChoice::Pick {
                 let mut list: Vec<&'static Pool> = pools::POOLS.iter().filter(|p| p.kind == self.kind() && !self.net.off(p)).collect();
                 list.sort_by(|a, b| self.net.fee(a).total_cmp(&self.net.fee(b)));
-                egui::ScrollArea::vertical().id_salt("pools").max_height(168.0).auto_shrink([false, true]).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("pools").max_height(203.0).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     for p in list {
                         if self.pool_row(ui, tr, p, self.gconf.pool_pick == p.id).clicked() && self.gconf.pool_pick != p.id {
@@ -1204,10 +1138,10 @@ impl App {
             Status::Unknown => (Color32::from_gray(110), tr.t("pool_checking")),
         };
         let fee = tr.f("pool_fee", &[("fee", &trim_number(self.net.fee(p)))]);
-        let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), egui::Sense::click());
-        let fill = if selected { AMBER.linear_multiply(0.22) } else if r.hovered() { SLATE } else { COAL_2 };
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), egui::Sense::click());
+        let fill = if selected { GLOW.linear_multiply(0.22) } else if r.hovered() { SLATE } else { COAL_2 };
         let painter = ui.painter_at(rect);
-        painter.rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0, if selected || r.has_focus() { AMBER } else { fill }), egui::StrokeKind::Inside);
+        painter.rect(rect, CornerRadius::same(9), fill, Stroke::new(1.0, if selected || r.has_focus() { GLOW } else { fill }), egui::StrokeKind::Inside);
         painter.circle_filled(rect.left_center() + Vec2::new(13.0, 0.0), 4.5, dot);
         let right = painter.text(rect.right_center() - Vec2::new(10.0, 0.0), egui::Align2::RIGHT_CENTER, format!("{fee}  ·  {word}"), FontId::proportional(13.0), if dot == GLOW { GLOW } else { SNOW_DIM });
         let name = painter.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(right.left() - 8.0, rect.bottom())));
@@ -1245,20 +1179,148 @@ impl App {
         }
     }
 
-    /// While mining: the pool in use, and that it is a backup if it is one.
-    fn pool_strip(&self, ui: &mut egui::Ui, tr: &Tr, stats: Option<&miner::Stats>) {
-        let Some(p) = self.pool_in_use(stats) else {
-            ui.label(RichText::new(tr.f("pool_now", &[("name", &self.own_pool)])).small().color(SNOW_DIM));
-            return;
-        };
-        let backup = self.chosen_first().is_some_and(|f| f.id != p.id);
-        ui.horizontal_wrapped(|ui| {
-            let (key, color) = if backup { ("pool_now_backup", AMBER) } else { ("pool_now", SNOW_DIM) };
-            ui.label(RichText::new(tr.f(key, &[("name", p.name)])).small().color(color));
-            if p.kind == Kind::Shared && ui.link(RichText::new(format!("{} ›", tr.t("pool_balance"))).small().color(FROST)).clicked() {
-                platform::open_url(p.page);
+    /// The top of the window: what the program does now, and the speed once the card works.
+    /// Until then the coin.
+    fn hero(&mut self, ui: &mut egui::Ui, tr: &Tr, stats: Option<&miner::Stats>) {
+        let (dot, text) = status_line(self, tr, stats);
+        let live = stats.filter(|_| self.miner.is_some());
+        let status = |ui: &mut egui::Ui| {
+            let text = RichText::new(text).size(15.0).color(if dot == GLOW || dot == HOT { dot } else { SNOW });
+            let w = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, TextStyle::Body).size().x;
+            if w + 20.0 > ui.available_width() {
+                // no room for the dot: the words take its colour
+                ui.add(egui::Label::new(text.color(dot)).wrap());
+                return;
             }
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - w - 18.0) / 2.0);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.5, dot);
+                ui.label(text);
+            });
+        };
+        let tall = ui.ctx().content_rect().height();
+        let at = match live.filter(|s| s.hashrate > 0.0) {
+            None => ui.vertical_centered(|ui| {
+                // smaller on a low window, so the settings stay in sight
+                let size = ((tall - 520.0) * 0.4).clamp(64.0, 104.0);
+                ui.add_space(4.0);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+                if let Some(t) = &self.coin {
+                    egui::Image::new(t).paint_at(ui, r);
+                }
+                ui.add_space(4.0);
+                status(ui);
+                r.center()
+            }),
+            Some(s) => ui.vertical_centered(|ui| {
+                ui.add_space(14.0);
+                status(ui);
+                let speed = format_hashrate(s.hashrate);
+                let (number, unit) = speed.split_once(' ').unwrap_or((&speed, ""));
+                let head = FontFamily::Name("head".into());
+                let mut job = egui::text::LayoutJob::default();
+                job.append(number, 0.0, egui::TextFormat::simple(FontId::new(58.0, head.clone()), SNOW));
+                job.append(unit, 10.0, egui::TextFormat::simple(FontId::new(22.0, head), SNOW_DIM));
+                let r = ui.label(job).rect;
+                let t = s.runtime_s / 60;
+                let time = if t >= 60 { tr.f("time_hm", &[("h", &(t / 60).to_string()), ("m", &(t % 60).to_string())]) } else { tr.f("time_m", &[("m", &t.to_string())]) };
+                ui.label(RichText::new(tr.f("running_for", &[("time", &time)])).color(SNOW_DIM));
+                ui.add_space(6.0);
+                r.center()
+            }),
+        };
+        // Whole points, and the middle of the window rather than of the number: a changing
+        // speed must not move the glow and cost a second frame.
+        let at = egui::pos2(ui.max_rect().center().x, at.inner.y).round();
+        if at != self.hero_at {
+            self.hero_at = at;
+            ui.ctx().request_repaint();
+        }
+        ui.add_space(6.0);
+    }
+
+    /// While mining: the card, the shares, the pool and the blocks.
+    fn live_card(&self, ui: &mut egui::Ui, tr: &Tr, stats: Option<&miner::Stats>, explorer: &str) {
+        let stats = stats.filter(|_| self.miner.is_some());
+        let dash = || "–".to_string();
+        let devices = stats.map_or(&[][..], |s| &s.devices[..]);
+        // Several cards: the hottest temperature, the power together.
+        let hottest = devices.iter().max_by_key(|d| d.temp_c).filter(|d| d.temp_c > 0);
+        let watts: f64 = devices.iter().map(|d| d.power_w).sum();
+        look::card(ui, |ui| {
+            let name = match devices {
+                [] => tr.t("card"),
+                [d] => short_gpu(&d.name),
+                many => format!("{} × GPU", many.len()),
+            };
+            let temp = hottest.map_or(dash(), |d| format!("{} °C", d.temp_c));
+            let shares = stats.map_or(dash(), |s| format!("{} / {}", s.accepted, s.rejected));
+            let heat_tip = tr.f("temp_tip", &[("stop", &miner::HOT_C.to_string()), ("resume", &miner::COOL_C.to_string())]);
+            let r = ui.columns(2, |c| {
+                for (i, label, value, color, tip) in [(0, name, temp, if hottest.is_some_and(|d| d.hot()) { HOT } else { SNOW }, heat_tip), (1, tr.t("shares"), shares, SNOW, tr.t("shares_tip"))] {
+                    c[i].vertical_centered(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(egui::Label::new(RichText::new(label).color(SNOW_DIM)).truncate()).on_hover_text(&tip);
+                        ui.add(egui::Label::new(RichText::new(value).size(24.0).family(FontFamily::Name("head".into())).color(color)).truncate()).on_hover_text(&tip);
+                    });
+                }
+                c[0].min_rect().union(c[1].min_rect())
+            });
+            ui.painter().vline(r.center().x, r.y_range().shrink(6.0), Stroke::new(1.0, look::LINE));
+            look::divider(ui);
+            ui.spacing_mut().interact_size.y = 20.0;
+
+            if devices.len() > 1 {
+                for d in devices {
+                    let mut v = format_hashrate(d.hashrate);
+                    if d.temp_c > 0 {
+                        v += &format!(" · {} °C", d.temp_c);
+                    }
+                    if d.power_w > 0.0 {
+                        v += &format!(" · {:.0} W", d.power_w);
+                    }
+                    look::fact(ui, &short_gpu(&d.name), &v, if d.hot() { HOT } else { SNOW });
+                }
+                look::divider(ui);
+            }
+            let fan = hottest.map_or(dash(), |d| format!("{}%", d.fan_pct));
+            let power = if watts > 0.0 { format!("{watts:.0} W") } else { dash() };
+            look::fact(ui, &tr.t("w_fan_power"), &format!("{fan} · {power}"), SNOW);
+            match self.pool_in_use(stats) {
+                None => look::fact(ui, &tr.t("pool_label"), &self.own_pool, SNOW),
+                Some(p) => {
+                    let backup = self.chosen_first().is_some_and(|f| f.id != p.id);
+                    look::fact(ui, &tr.t("pool_label"), p.name, if backup { AMBER } else { SNOW });
+                    if backup {
+                        ui.label(RichText::new(tr.f("pool_now_backup", &[("name", p.name)])).small().color(AMBER));
+                    }
+                    if p.kind == Kind::Shared && ui.link(RichText::new(format!("{} ›", tr.t("pool_balance"))).color(FROST)).clicked() {
+                        platform::open_url(p.page);
+                    }
+                }
+            }
+            if self.heat_pauses > 0 && !self.heat_now && self.miner.is_some() {
+                ui.label(RichText::new(tr.f("heat_note", &[("count", &self.heat_pauses.to_string())])).small().color(AMBER));
+            }
+            blocks_strip(ui, tr, &self.blocks.state(), true, explorer);
         });
+        ui.add_space(4.0);
+    }
+
+    /// While mining: the settings of this run, to read only.
+    fn locked_card(&self, ui: &mut egui::Ui, tr: &Tr) {
+        look::card(ui, |ui| {
+            ui.label(RichText::new(tr.t("address_label")).color(SNOW_DIM));
+            ui.add(egui::Label::new(RichText::new(self.address.trim()).monospace().color(SNOW)).truncate());
+            let mut line = tr.f("load_label", &[("load", &self.load.to_string())]);
+            if !self.worker.is_empty() {
+                line = format!("{}  ·  {line}", self.worker);
+            }
+            ui.add(egui::Label::new(line).wrap());
+            ui.label(RichText::new(tr.t("locked_while_mining")).small().color(SNOW_DIM));
+        });
+        ui.add_space(4.0);
     }
 
     /// The pool this run was meant for: the user's pick, or the first one of the plan.
@@ -1353,6 +1415,7 @@ impl App {
         widget::Data {
             state: tr.t(state),
             state_color,
+            working: stats.is_some_and(|s| s.hashrate > 0.0),
             speed: stats.filter(|s| s.hashrate > 0.0).map_or(dash.clone(), |s| format_hashrate(s.hashrate)),
             temp: hottest.map_or(dash.clone(), |d| format!("{} °C", d.temp_c)),
             temp_color: if hottest.is_some_and(|d| d.hot()) { HOT } else { SNOW },
@@ -1380,7 +1443,6 @@ fn blocks_strip(ui: &mut egui::Ui, tr: &Tr, st: &blocks::State, running: bool, e
     if let (Some(_), Some((t, _, _))) = (fresh, st.new_block) {
         ui.ctx().request_repaint_after(blocks::HIGHLIGHT.saturating_sub(now.duration_since(t)));
     }
-    ui.add_space(6.0);
     let note = fresh.map(|h| RichText::new(tr.f("block_new", &[("height", &h.map(blocks::group).unwrap_or_else(|| "?".into()))])).small().color(AMBER));
     let session = match (running, st.session()) {
         (true, Some(n)) => Some(RichText::new(tr.f("blocks_session", &[("n", &blocks::group(n))])).small().color(SNOW_DIM)),
@@ -1391,7 +1453,7 @@ fn blocks_strip(ui: &mut egui::Ui, tr: &Tr, st: &blocks::State, running: bool, e
     let number = RichText::new(blocks::group(total)).size(16.0).family(FontFamily::Name("medium".into())).color(if st.stale { SNOW_DIM } else { SNOW });
     // The border is always drawn (same colour as the box when quiet), so a new block moves nothing.
     let border = if fresh.is_some() { AMBER } else { COAL_2 };
-    let r = egui::Frame::new().fill(COAL_2).stroke(Stroke::new(1.0, border)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+    let r = egui::Frame::new().fill(COAL_2).stroke(Stroke::new(1.0, border)).corner_radius(CornerRadius::same(9)).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let width = |t: &RichText| egui::WidgetText::from(t.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, TextStyle::Body).size().x;
         let gap = ui.spacing().item_spacing.x;

@@ -84,6 +84,10 @@ languages are marked "beta" until a native speaker has checked them.
   avoided for 30 minutes and the miner is started again.
 - The average NEMB a day (shared) or time per block (solo) comes from the card's
   last measured speed, the network speed and the pool's fee.
+- Look (`src/look.rs`): that of the web wallet. The ember behind the coin is brighter
+  while the card works. Nothing moves, so nothing is redrawn for looks. Start / Stop
+  stays at the bottom of the window, outside the scrolling part. While mining, the
+  settings are shown to read only.
 - Widget (`src/widget.rs`): a second small window without a frame, drawn again only
   when a number changes. It keeps running while the main window is minimized.
 - Links open only nember.org, explorer.nember.org, github.com/nember-coin, the
