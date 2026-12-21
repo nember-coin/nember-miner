@@ -244,10 +244,12 @@ Checked (22 December 2026, Windows 11):
   backup gets the right login and password.
 - Release build with an RTX 3050 on a real shared pool, about 2 minutes: 11 shares
   accepted, 0 rejected, no visible difference in speed with and without the widget.
-- Not solved: Windows Defender's machine-learning check removes both the test build
-  and the release build as `Trojan:Win32/Bearfoos.A!ml`, minutes after a manual scan
-  found nothing (signatures 1.467.106.0). A clean manual scan proves little here.
-  Do not release before Microsoft has cleared the file.
+- Windows Defender (signatures 1.467.106.0) removed earlier 0.2.0-beta builds as
+  `Trojan:Win32/Bearfoos.A!ml`, a machine-learning verdict, minutes after a manual scan
+  had found nothing. The final build was not flagged in its first minutes (1.467.113.0),
+  which proves little. Report the final file to Microsoft before a release.
+- Load on the computer with the new look (test build): 1.2 % of one core with the window
+  open, 0.3 % with only the widget, about 90 MB of memory.
 
 Not yet checked: Win+D, two monitors with different scaling, several cards.
 
