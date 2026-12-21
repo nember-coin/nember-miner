@@ -14,12 +14,15 @@ mod conf;
 mod i18n;
 mod miner;
 mod platform;
+mod pools;
 mod update;
+mod widget;
 
 use conf::{AddressCheck, GuiConf, MinerConf, PUBLIC_POOL};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke, TextStyle, Vec2};
 use i18n::{LANGS, Tr};
 use miner::{LogBuf, Miner, StartError};
+use pools::{Checker, Kind, Net, Pool, Status};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,6 +58,9 @@ const TASKBAR: f32 = 48.0;
 
 const MAX_RETRIES: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(15);
+/// Blocks come once a minute, and each one brings new work. A pool that stays connected
+/// but sends nothing for this long is frozen; the miner itself does not notice that.
+const NO_WORK: Duration = Duration::from_secs(if cfg!(feature = "test-hooks") { 40 } else { 15 * 60 });
 
 fn main() -> eframe::Result {
     let autostart = std::env::args().any(|a| a == "--autostart");
@@ -102,7 +108,11 @@ fn conf_dir(exe_dir: &Path) -> PathBuf {
 
 #[derive(PartialEq, Clone, Copy)]
 enum PoolChoice {
-    Public,
+    /// The launcher picks a pool that works.
+    Auto,
+    /// The user picked one from the list.
+    Pick,
+    /// host:port typed by the user.
     Own,
 }
 
@@ -152,10 +162,20 @@ struct App {
     heat_now: bool,
     /// How many times that happened since the last Start.
     heat_pauses: u32,
+    checker: Checker,
+    /// The explorer's numbers for this frame.
+    net: Net,
+    /// The pools given to the running miner, first one first. Empty for the user's own pool.
+    plan: Vec<&'static Pool>,
+    /// A pool that stopped sending work, and since when it is avoided.
+    frozen: Option<(&'static str, Instant)>,
+    widget: Arc<Mutex<widget::Shared>>,
+    /// Where the widget was when it was opened (see `widget::builder`).
+    widget_start: Option<egui::Pos2>,
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext, exe_dir: PathBuf, conf_dir: PathBuf, gconf: GuiConf, autostart: bool, single: platform::Single) -> App {
+    fn new(cc: &eframe::CreationContext, exe_dir: PathBuf, conf_dir: PathBuf, mut gconf: GuiConf, autostart: bool, single: platform::Single) -> App {
         setup_style(&cc.egui_ctx);
         let tr = Tr::load(&gconf.language, &exe_dir);
         let mem_dir = conf::memory_dir();
@@ -184,10 +204,20 @@ impl App {
         // "Start with Windows" still pointing at an older folder: point it here.
         let autostart_moved = platform::autostart_points_elsewhere() && platform::set_autostart(true);
         let mc_or_default = mc.clone().unwrap_or_default();
-        let (pool_choice, own_pool) = if mc_or_default.pool == PUBLIC_POOL || mc_or_default.pool.is_empty() {
-            (PoolChoice::Public, gconf.custom_pool.clone())
-        } else {
-            (PoolChoice::Own, mc_or_default.pool.clone())
+        // nember-miner.conf wins: start-mining.bat may have written another pool there.
+        let known = pools::by_host(&mc_or_default.pool);
+        let (pool_choice, own_pool) = match known {
+            // Nothing saved yet: a new user.
+            _ if mc.is_none() => (PoolChoice::Auto, gconf.custom_pool.clone()),
+            None => (PoolChoice::Own, mc_or_default.pool.clone()),
+            Some(_) if gconf.pool_mode == "own" => (PoolChoice::Own, mc_or_default.pool.clone()),
+            Some(_) if gconf.pool_mode == "auto" => (PoolChoice::Auto, gconf.custom_pool.clone()),
+            // Also everyone from before 0.2.0: the pool stays the one they had.
+            Some(p) => {
+                gconf.pool_pick = p.id.to_string();
+                gconf.pool_solo = p.kind == Kind::Solo;
+                (PoolChoice::Pick, gconf.custom_pool.clone())
+            }
         };
         let logo = image::load_from_memory(include_bytes!("../assets/coin64.png")).ok().map(|i| {
             let i = i.to_rgba8();
@@ -213,6 +243,16 @@ impl App {
         let blocks = {
             let ctx = cc.egui_ctx.clone();
             blocks::Poller::new(GUI_VERSION, move || ctx.request_repaint())
+        };
+        let checker = {
+            let ctx = cc.egui_ctx.clone();
+            Checker::new(GUI_VERSION, move || ctx.request_repaint())
+        };
+        let ppp = cc.egui_ctx.pixels_per_point();
+        let widget_start = match (gconf.widget_x, gconf.widget_y) {
+            // The monitor it was on may be gone.
+            (Some(x), Some(y)) if platform::on_screen(((x + 40.0) * ppp) as i32, ((y + 20.0) * ppp) as i32) => Some(egui::pos2(x, y)),
+            _ => None,
         };
         // The test build can be built with a fixed zoom, to check the layout at 150 % and 200 %.
         #[cfg(feature = "test-hooks")]
@@ -255,14 +295,77 @@ impl App {
             _single: single,
             heat_now: false,
             heat_pauses: 0,
+            checker,
+            net: Net::default(),
+            plan: Vec::new(),
+            frozen: None,
+            widget: Arc::default(),
+            widget_start,
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        if self.gconf.pool_solo { Kind::Solo } else { Kind::Shared }
+    }
+
+    fn avoided(&self) -> Option<&'static str> {
+        self.frozen.filter(|(_, t)| t.elapsed() < pools::AVOID).map(|(id, _)| id)
+    }
+
+    fn ranked(&self, kind: Kind) -> Vec<&'static Pool> {
+        pools::ranked(kind, &self.net, &|id| self.checker.status(id), &self.gconf.pool_last, self.avoided())
+    }
+
+    /// The pool a Start would use; None for the user's own pool.
+    fn chosen(&self) -> Option<&'static Pool> {
+        match self.pool_choice {
+            PoolChoice::Auto => self.ranked(self.kind()).first().copied(),
+            PoolChoice::Pick => pools::by_id(&self.gconf.pool_pick),
+            PoolChoice::Own => None,
         }
     }
 
     fn pool_text(&self) -> String {
         match self.pool_choice {
-            PoolChoice::Public => PUBLIC_POOL.to_string(),
             PoolChoice::Own => self.own_pool.clone(),
+            _ => self.chosen().map(|p| p.host.to_string()).unwrap_or_default(),
         }
+    }
+
+    /// The first pool and its backups for the next start.
+    fn make_plan(&self) -> Vec<&'static Pool> {
+        let Some(first) = self.chosen() else { return Vec::new() };
+        let mut plan = pools::plan(first, &self.ranked(first.kind), self.pool_choice == PoolChoice::Auto || self.gconf.pool_backup);
+        // The user's pool froze: let a backup go first for now.
+        if plan.len() > 1 && self.avoided() == Some(first.id) {
+            plan.rotate_left(1);
+        }
+        plan
+    }
+
+    /// The pool the miner says it is using now.
+    fn pool_in_use(&self, stats: Option<&miner::Stats>) -> Option<&'static Pool> {
+        stats.and_then(|s| pools::by_uri(&s.uri)).filter(|p| self.plan.contains(p)).or(self.plan.first().copied())
+    }
+
+    /// The pool stays connected but sends no work: start again with another one.
+    fn watch_frozen(&mut self, ctx: &egui::Context) {
+        let Some(m) = &self.miner else { return };
+        // In the classic window the log, and so the jobs, are not seen here.
+        if m.classic || !m.stats.lock().unwrap().as_ref().is_some_and(|s| s.connected) {
+            return;
+        }
+        let last = self.log.lock().unwrap().last_job.map_or(m.started, |j| j.max(m.started));
+        if last.elapsed() < NO_WORK {
+            return;
+        }
+        let stats = m.stats.lock().unwrap().clone();
+        self.frozen = self.pool_in_use(stats.as_ref()).map(|p| (p.id, Instant::now()));
+        self.log.lock().unwrap().push(format!("--- no new work from the pool for {} minutes: starting again ---", NO_WORK.as_secs().div_ceil(60)));
+        if let Some(m) = self.miner.take() {
+            m.stop();
+        }
+        self.start(ctx);
     }
 
     /// The settings as they would be saved, or None while something is not valid.
@@ -331,10 +434,19 @@ impl App {
         {
             let mut log = self.log.lock().unwrap();
             log.hint = None;
+            log.last_job = None;
             log.push(format!("--- Nember Miner GUI {GUI_VERSION}: start ---"));
         }
         let port = Miner::api_port();
-        let args = conf::miner_args(&c, port, self.gconf.classic_window);
+        self.plan = self.make_plan();
+        let targets: Vec<(&str, &str)> = if self.plan.is_empty() { vec![(c.pool.as_str(), "")] } else { self.plan.iter().map(|p| (p.host, p.password)).collect() };
+        let args = conf::miner_args(&c, &targets, port, self.gconf.classic_window);
+        if self.pool_choice == PoolChoice::Auto {
+            if let Some(p) = self.plan.first().filter(|p| p.id != self.gconf.pool_last) {
+                self.gconf.pool_last = p.id.to_string();
+                self.save_gui_conf();
+            }
+        }
         let ctx2 = ctx.clone();
         match Miner::start(&self.exe_dir, &args, port, self.gconf.classic_window, self.log.clone(), move || ctx2.request_repaint()) {
             Ok(m) => {
@@ -390,6 +502,7 @@ impl App {
                 self.start(ctx);
             }
         }
+        self.watch_frozen(ctx);
         // Counts pauses for heat, so a user who was away still learns about them.
         let hot = self.miner.as_ref().is_some_and(|m| m.stats.lock().unwrap().as_ref().is_some_and(|s| s.devices.iter().any(|d| d.overheated())));
         if hot && !self.heat_now {
@@ -550,8 +663,24 @@ impl eframe::App for App {
             }
         }
         self.fit_to_screen(ctx);
+        self.net = self.checker.net();
         self.watch(ctx);
-        let blocks_address = blocks::address_for(&conf::check_address(&self.address), self.pool_choice == PoolChoice::Public);
+        if let Some(h) = self.miner.as_ref().and_then(|m| m.stats.lock().unwrap().as_ref().map(|s| s.hashrate)).filter(|h| *h > 0.0) {
+            self.gconf.last_hashrate = h;
+        }
+        // Contact only the pools that matter: the best few for "Choose for me", the shown
+        // list for "I choose", none for the user's own pool.
+        let ids = match self.pool_choice {
+            PoolChoice::Auto => {
+                // ranked by fee alone, so a dead first pool stays on the list and is asked again
+                pools::ranked(self.kind(), &self.net, &|_| Status::Unknown, &self.gconf.pool_last, None).iter().take(4).map(|p| p.id).collect()
+            }
+            PoolChoice::Pick => pools::POOLS.iter().filter(|p| p.kind == self.kind() && !self.net.off(p)).map(|p| p.id).collect(),
+            PoolChoice::Own => Vec::new(),
+        };
+        self.checker.want(ids, self.running());
+        let nember_pool = self.chosen().is_some_and(|p| p.host == PUBLIC_POOL);
+        let blocks_address = blocks::address_for(&conf::check_address(&self.address), nember_pool);
         self.blocks.set(blocks_address, self.running());
         if self.running() {
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -640,14 +769,17 @@ impl eframe::App for App {
             };
             if let (Some(text), Some(url)) = (text, url) {
                 egui::Panel::top("update").frame(egui::Frame::new().fill(fill).inner_margin(Margin::symmetric(14, 7))).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(text).color(fg));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new(RichText::new(tr.t("download")).color(COAL)).fill(fg)).clicked() {
+                    // The button first, so a long text wraps beside it instead of covering it.
+                    let button = egui::Button::new(RichText::new(tr.t("download")).color(COAL)).fill(fg).wrap_mode(egui::TextWrapMode::Extend);
+                    egui::Sides::new().shrink_left().wrap_mode(egui::TextWrapMode::Wrap).show(
+                        ui,
+                        |ui| ui.add(egui::Label::new(RichText::new(text).color(fg)).wrap()),
+                        |ui| {
+                            if ui.add(button).clicked() {
                                 platform::open_url(&url);
                             }
-                        });
-                    });
+                        },
+                    );
                 });
             }
         }
@@ -745,7 +877,7 @@ impl eframe::App for App {
                     let msg = match check {
                         AddressCheck::Typo => Some(tr.t("address_typo")),
                         AddressCheck::NotAnAddress => Some(tr.t("address_bad")),
-                        AddressCheck::Testnet(_) if self.pool_choice == PoolChoice::Public => Some(tr.t("address_testnet")),
+                        AddressCheck::Testnet(_) if self.pool_choice != PoolChoice::Own => Some(tr.t("address_testnet")),
                         _ => None,
                     };
                     if let Some(m) = msg {
@@ -755,42 +887,17 @@ impl eframe::App for App {
                     }
                     ui.add_space(4.0);
 
-                    // pool and computer name: two columns, labels left-aligned (no stretched letters)
-                    let half = (ui.available_width() - 8.0) / 2.0;
-                    ui.horizontal_top(|ui| {
-                        ui.allocate_ui_with_layout(Vec2::new(half, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.set_width(half);
-                            let pool_label = ui.add(egui::Label::new(RichText::new(tr.t("pool_label")).color(SNOW_DIM)).wrap()).id;
-                            let sel = match self.pool_choice {
-                                PoolChoice::Public => "pool.nember.org".to_string(),
-                                PoolChoice::Own => tr.t("pool_own"),
-                            };
-                            let pool_combo = egui::ComboBox::from_id_salt("pool").selected_text(sel).width(half).show_ui(ui, |ui| {
-                                if ui.selectable_value(&mut self.pool_choice, PoolChoice::Public, tr.t("pool_public")).changed() {
-                                    settings_changed = true;
-                                }
-                                if ui.selectable_value(&mut self.pool_choice, PoolChoice::Own, tr.t("pool_own")).changed() {
-                                    settings_changed = true;
-                                }
-                            });
-                            let _ = pool_combo.response.labelled_by(pool_label);
-                        });
-                        ui.allocate_ui_with_layout(Vec2::new(half, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.set_width(half);
-                            let worker_label = ui.add(egui::Label::new(RichText::new(tr.t("worker_label")).color(SNOW_DIM)).wrap()).id;
-                            if ui.add(egui::TextEdit::singleline(&mut self.worker).align(egui::Align2::LEFT_CENTER).hint_text("livingroom").desired_width(half).char_limit(32)).labelled_by(worker_label).changed() {
-                                settings_changed = true;
-                            }
-                        });
-                    });
-                    if self.pool_choice == PoolChoice::Own {
-                        if ui.add(egui::TextEdit::singleline(&mut self.own_pool).align(egui::Align2::LEFT_CENTER).hint_text(tr.t("pool_own_hint")).desired_width(f32::INFINITY)).changed() {
-                            settings_changed = true;
-                            gui_changed = true;
-                        }
-                        if conf::check_pool(&self.own_pool).is_none() {
-                            ui.label(RichText::new(tr.t("pool_bad")).small().color(GLOW));
-                        }
+                    // While mining only the pool in use is shown (below), not the whole choice.
+                    if !running {
+                        let (s, g) = self.pool_ui(ui, tr);
+                        settings_changed |= s;
+                        gui_changed |= g;
+                        ui.add_space(4.0);
+                    }
+
+                    let worker_label = ui.label(RichText::new(tr.t("worker_label")).color(SNOW_DIM)).id;
+                    if ui.add(egui::TextEdit::singleline(&mut self.worker).align(egui::Align2::LEFT_CENTER).hint_text("livingroom").desired_width(f32::INFINITY).char_limit(32)).labelled_by(worker_label).changed() {
+                        settings_changed = true;
                     }
                     if !self.worker.is_empty() && conf::check_worker(&self.worker).is_empty() {
                         ui.label(RichText::new("A–Z, 0–9, _ -").small().color(GLOW));
@@ -843,6 +950,9 @@ impl eframe::App for App {
                         let t = s.runtime_s / 60;
                         let time = if t >= 60 { tr.f("time_hm", &[("h", &(t / 60).to_string()), ("m", &(t % 60).to_string())]) } else { tr.f("time_m", &[("m", &t.to_string())]) };
                         ui.label(RichText::new(tr.f("running_for", &[("time", &time)])).small().color(SNOW_DIM));
+                    }
+                    if running {
+                        self.pool_strip(ui, tr, stats.as_ref());
                     }
                     let dash = "–".to_string();
                     let card_hot = self.miner.is_some() && stats.as_ref().is_some_and(|s| s.devices.iter().any(|d| d.hot()));
@@ -935,6 +1045,15 @@ impl eframe::App for App {
                         }
                     }
                 });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.checkbox(&mut self.gconf.widget, tr.t("widget_show")).changed() {
+                        gui_changed = true;
+                    }
+                    if self.gconf.widget {
+                        gui_changed |= ui.checkbox(&mut self.gconf.widget_on_top, tr.t("widget_on_top")).changed();
+                        gui_changed |= ui.checkbox(&mut self.gconf.widget_large, tr.t("widget_large")).changed();
+                    }
+                });
                 if self.gconf.show_details {
                     let classic = self.miner.as_ref().is_some_and(|m| m.classic);
                     egui::Frame::new().fill(COAL_3).stroke(Stroke::new(1.0, SLATE)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(8)).show(ui, |ui| {
@@ -965,6 +1084,7 @@ impl eframe::App for App {
             });
         });
 
+        self.show_widget(ctx, tr, stats.as_ref());
         self.tr = tr_owned;
         if lang_changed.is_some() {
             self.save_gui_conf();
@@ -998,11 +1118,256 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop();
+        self.remember_widget_place();
         let _ = conf::write_gui_conf(&self.conf_dir, &self.gconf);
         if let Some(m) = &self.mem_dir {
             let _ = conf::write_last_gui_conf(m, &self.gconf);
         }
     }
+}
+
+impl App {
+    /// The pool choice. Returns (miner settings changed, window settings changed).
+    fn pool_ui(&mut self, ui: &mut egui::Ui, tr: &Tr) -> (bool, bool) {
+        let (mut settings, mut gui) = (false, false);
+        ui.label(RichText::new(tr.t("pool_label")).color(SNOW_DIM));
+        ui.horizontal_wrapped(|ui| {
+            for (choice, key, name) in [(PoolChoice::Auto, "pool_auto", "auto"), (PoolChoice::Pick, "pool_pick", "pick"), (PoolChoice::Own, "pool_own", "own")] {
+                if ui.radio(self.pool_choice == choice, tr.t(key)).clicked() && self.pool_choice != choice {
+                    // The list opens on the pool that was about to be used.
+                    if choice == PoolChoice::Pick {
+                        if let Some(p) = self.chosen().or_else(|| self.ranked(self.kind()).first().copied()) {
+                            self.gconf.pool_pick = p.id.to_string();
+                        }
+                    }
+                    self.pool_choice = choice;
+                    self.gconf.pool_mode = name.to_string();
+                    (settings, gui) = (true, true);
+                }
+            }
+        });
+        if self.pool_choice == PoolChoice::Own {
+            if ui.add(egui::TextEdit::singleline(&mut self.own_pool).align(egui::Align2::LEFT_CENTER).hint_text(tr.t("pool_own_hint")).desired_width(f32::INFINITY)).changed() {
+                (settings, gui) = (true, true);
+            }
+            if conf::check_pool(&self.own_pool).is_none() {
+                ui.label(RichText::new(tr.t("pool_bad")).small().color(GLOW));
+            }
+            return (settings, gui);
+        }
+
+        section(ui, COAL, SLATE, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (solo, key) in [(false, "pool_shared"), (true, "pool_solo")] {
+                    if ui.selectable_label(self.gconf.pool_solo == solo, tr.t(key)).clicked() && self.gconf.pool_solo != solo {
+                        self.gconf.pool_solo = solo;
+                        if let Some(p) = self.ranked(self.kind()).first() {
+                            self.gconf.pool_pick = p.id.to_string();
+                        }
+                        (settings, gui) = (true, true);
+                    }
+                }
+            });
+            ui.label(RichText::new(tr.t(if self.gconf.pool_solo { "pool_solo_hint" } else { "pool_shared_hint" })).small().color(SNOW_DIM));
+
+            if self.pool_choice == PoolChoice::Pick {
+                let mut list: Vec<&'static Pool> = pools::POOLS.iter().filter(|p| p.kind == self.kind() && !self.net.off(p)).collect();
+                list.sort_by(|a, b| self.net.fee(a).total_cmp(&self.net.fee(b)));
+                egui::ScrollArea::vertical().id_salt("pools").max_height(168.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    for p in list {
+                        if self.pool_row(ui, tr, p, self.gconf.pool_pick == p.id).clicked() && self.gconf.pool_pick != p.id {
+                            self.gconf.pool_pick = p.id.to_string();
+                            (settings, gui) = (true, true);
+                        }
+                    }
+                });
+            }
+            if let Some(p) = self.chosen() {
+                if self.pool_choice == PoolChoice::Auto {
+                    self.pool_row(ui, tr, p, false);
+                }
+                self.pool_facts(ui, tr, p);
+            }
+            if self.pool_choice == PoolChoice::Pick {
+                gui |= ui.checkbox(&mut self.gconf.pool_backup, tr.t("pool_backup")).changed();
+            }
+        });
+        (settings, gui)
+    }
+
+    /// One pool: a dot, its name, the fee, and in words whether it answers.
+    fn pool_row(&self, ui: &mut egui::Ui, tr: &Tr, p: &Pool, selected: bool) -> egui::Response {
+        let (dot, word) = match self.checker.status(p.id) {
+            Status::Up => (GOOD, tr.t("pool_up")),
+            Status::Down => (GLOW, tr.t("pool_down")),
+            Status::Unknown => (Color32::from_gray(110), tr.t("pool_checking")),
+        };
+        let fee = tr.f("pool_fee", &[("fee", &trim_number(self.net.fee(p)))]);
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), egui::Sense::click());
+        let fill = if selected { AMBER.linear_multiply(0.22) } else if r.hovered() { SLATE } else { COAL_2 };
+        let painter = ui.painter_at(rect);
+        painter.rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0, if selected || r.has_focus() { AMBER } else { fill }), egui::StrokeKind::Inside);
+        painter.circle_filled(rect.left_center() + Vec2::new(13.0, 0.0), 4.5, dot);
+        let right = painter.text(rect.right_center() - Vec2::new(10.0, 0.0), egui::Align2::RIGHT_CENTER, format!("{fee}  ·  {word}"), FontId::proportional(13.0), if dot == GLOW { GLOW } else { SNOW_DIM });
+        let name = painter.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(right.left() - 8.0, rect.bottom())));
+        name.text(rect.left_center() + Vec2::new(26.0, 0.0), egui::Align2::LEFT_CENTER, p.name, FontId::new(14.0, FontFamily::Name("medium".into())), SNOW);
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, format!("{}, {fee}, {word}", p.name)));
+        r
+    }
+
+    /// What to expect from the chosen pool, in a few short lines.
+    fn pool_facts(&self, ui: &mut egui::Ui, tr: &Tr, p: &Pool) {
+        let small = |ui: &mut egui::Ui, t: String, c: Color32| {
+            ui.label(RichText::new(t).small().color(c));
+        };
+        if let Some(b) = self.net.blocks_per_day(self.gconf.last_hashrate) {
+            let speed = format_hashrate(self.gconf.last_hashrate);
+            if p.kind == Kind::Solo {
+                let m = (1440.0 / b).round() as u64;
+                let every = if m >= 60 { tr.f("time_hm", &[("h", &blocks::group(m / 60)), ("m", &(m % 60).to_string())]) } else { tr.f("time_m", &[("m", &m.max(1).to_string())]) };
+                small(ui, tr.f("pool_est_solo", &[("speed", &speed), ("time", &every)]), SNOW);
+            } else if let Some(n) = self.net.nemb_per_day(p, self.gconf.last_hashrate) {
+                let n = if n >= 10.0 { blocks::group(n.round() as u64) } else { format!("{n:.1}") };
+                small(ui, tr.f("pool_est_shared", &[("speed", &speed), ("n", &n)]), SNOW);
+            }
+        }
+        let pays = if p.min_payout > 0.0 { tr.f("pool_pays_from", &[("n", &trim_number(p.min_payout))]) } else { tr.t("pool_pays_direct") };
+        small(ui, pays, SNOW_DIM);
+        if !p.note.is_empty() {
+            small(ui, tr.t(p.note), if p.note == "pool_note_ours" { SNOW_DIM } else { AMBER });
+        }
+        if let Some(s) = self.net.share(p).filter(|s| *s > pools::SHARE_LIMIT) {
+            small(ui, tr.f("pool_big", &[("percent", &format!("{s:.0}"))]), AMBER);
+        }
+        if ui.link(RichText::new(format!("{} ›", tr.t("pool_page"))).small().color(FROST)).clicked() {
+            platform::open_url(p.page);
+        }
+    }
+
+    /// While mining: the pool in use, and that it is a backup if it is one.
+    fn pool_strip(&self, ui: &mut egui::Ui, tr: &Tr, stats: Option<&miner::Stats>) {
+        let Some(p) = self.pool_in_use(stats) else {
+            ui.label(RichText::new(tr.f("pool_now", &[("name", &self.own_pool)])).small().color(SNOW_DIM));
+            return;
+        };
+        let backup = self.chosen_first().is_some_and(|f| f.id != p.id);
+        ui.horizontal_wrapped(|ui| {
+            let (key, color) = if backup { ("pool_now_backup", AMBER) } else { ("pool_now", SNOW_DIM) };
+            ui.label(RichText::new(tr.f(key, &[("name", p.name)])).small().color(color));
+            if p.kind == Kind::Shared && ui.link(RichText::new(format!("{} ›", tr.t("pool_balance"))).small().color(FROST)).clicked() {
+                platform::open_url(p.page);
+            }
+        });
+    }
+
+    /// The pool this run was meant for: the user's pick, or the first one of the plan.
+    fn chosen_first(&self) -> Option<&'static Pool> {
+        match self.pool_choice {
+            PoolChoice::Pick => pools::by_id(&self.gconf.pool_pick),
+            _ => self.plan.first().copied(),
+        }
+    }
+
+    fn show_widget(&mut self, ctx: &egui::Context, tr: &Tr, stats: Option<&miner::Stats>) {
+        let (open, close) = {
+            let mut s = self.widget.lock().unwrap();
+            (std::mem::take(&mut s.open_main), std::mem::take(&mut s.close))
+        };
+        if open {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if close {
+            self.gconf.widget = false;
+        }
+        if !self.gconf.widget {
+            // Closed just now: next time it opens where it was.
+            if self.remember_widget_place() {
+                self.widget_start = self.widget.lock().unwrap().pos.take();
+                let _ = conf::write_gui_conf(&self.conf_dir, &self.gconf);
+            }
+            return;
+        }
+        let data = self.widget_data(tr, stats);
+        let rows = data.rows.len();
+        let changed = {
+            let mut s = self.widget.lock().unwrap();
+            let changed = s.data != data;
+            s.data = data;
+            changed
+        };
+        let shared = self.widget.clone();
+        ctx.show_viewport_deferred(widget::id(), widget::builder(self.widget_start, self.gconf.widget_on_top, self.gconf.widget_large, rows), move |ui, _| widget::draw(ui, &shared));
+        if changed {
+            ctx.request_repaint_of(widget::id());
+        }
+    }
+
+    /// Copies the widget's place into the settings. False when it was not open.
+    fn remember_widget_place(&mut self) -> bool {
+        let Some(p) = self.widget.lock().unwrap().pos else { return false };
+        (self.gconf.widget_x, self.gconf.widget_y) = (Some(p.x), Some(p.y));
+        true
+    }
+
+    fn widget_data(&self, tr: &Tr, stats: Option<&miner::Stats>) -> widget::Data {
+        let stats = stats.filter(|_| self.miner.is_some());
+        let dash = "–".to_string();
+        let (state_color, _) = status_line(self, tr, stats);
+        let state = if self.retry_at.is_some() {
+            "w_retry"
+        } else if self.miner.is_none() {
+            if self.failed { "state_failed" } else { "state_stopped" }
+        } else {
+            match stats {
+                None => "state_starting",
+                Some(s) if !s.connected => "w_connecting",
+                Some(s) if s.devices.iter().any(|d| d.overheated()) => "w_too_hot",
+                Some(s) if s.devices.iter().any(|d| d.paused.is_some()) => "w_paused",
+                Some(s) if s.hashrate <= 0.0 => "w_preparing",
+                _ => "w_mining",
+            }
+        };
+        // Several cards: the hottest temperature, the power together.
+        let hottest = stats.and_then(|s| s.devices.iter().max_by_key(|d| d.temp_c)).filter(|d| d.temp_c > 0);
+        let watts: f64 = stats.map_or(0.0, |s| s.devices.iter().map(|d| d.power_w).sum());
+        let mut rows = vec![
+            (
+                tr.t("w_fan_power"),
+                format!("{} · {}", hottest.map_or(dash.clone(), |d| format!("{}%", d.fan_pct)), if watts > 0.0 { format!("{watts:.0} W") } else { dash.clone() }),
+            ),
+            (tr.t("shares"), stats.map_or(dash.clone(), |s| format!("{} / {}", s.accepted, s.rejected))),
+            (
+                tr.t("pool_label"),
+                match (self.running(), self.pool_in_use(stats)) {
+                    (false, _) => dash.clone(),
+                    (true, Some(p)) => p.name.to_string(),
+                    (true, None) => self.own_pool.clone(),
+                },
+            ),
+        ];
+        if let Some(n) = self.blocks.state().total {
+            rows.push((tr.t("blocks_found"), blocks::group(n)));
+        }
+        widget::Data {
+            state: tr.t(state),
+            state_color,
+            speed: stats.filter(|s| s.hashrate > 0.0).map_or(dash.clone(), |s| format_hashrate(s.hashrate)),
+            temp: hottest.map_or(dash.clone(), |d| format!("{} °C", d.temp_c)),
+            temp_color: if hottest.is_some_and(|d| d.hot()) { HOT } else { SNOW },
+            rows,
+            close_tip: tr.t("widget_close"),
+            open_tip: tr.t("widget_open"),
+            large: self.gconf.widget_large,
+        }
+    }
+}
+
+/// 0.85 → "0.85", 1.0 → "1".
+fn trim_number(n: f64) -> String {
+    let s = format!("{n:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// "Blocks found" under the three status boxes: one quiet row, full width, so it fits a
@@ -1121,6 +1486,7 @@ mod tests {
     fn hashrate_and_gpu_names() {
         assert_eq!(format_hashrate(7_113_488.0), "7.11 MH/s");
         assert_eq!(format_hashrate(950.0), "950 H/s");
+        assert_eq!((trim_number(0.85), trim_number(1.0), trim_number(0.001), trim_number(10.0)), ("0.85".into(), "1".into(), "0.001".into(), "10".into()));
         assert_eq!(format_hashrate(1_250_000_000.0), "1.25 GH/s");
         assert_eq!(short_gpu("NVIDIA GeForce RTX 3050 8.00 GB"), "RTX 3050");
         assert_eq!(short_gpu("NVIDIA GeForce GTX 1060 6GB 6.00 GB"), "GTX 1060 6GB");

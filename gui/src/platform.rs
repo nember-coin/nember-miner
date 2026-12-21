@@ -10,6 +10,10 @@ use std::process::{Child, Command};
 
 /// Links open only to Nember's own sites, even if a downloaded file asked otherwise.
 pub fn allowed_url(url: &str) -> bool {
+    // the pages of the pools in the built-in list, exactly as written there
+    if crate::pools::POOLS.iter().any(|p| p.page == url) {
+        return true;
+    }
     ["https://nember.org/", "https://explorer.nember.org/", "https://github.com/nember-coin/", "https://discord.gg/"]
         .iter()
         .any(|p| url.starts_with(p))
@@ -125,6 +129,13 @@ mod imp {
         }
     }
 
+    /// Is this point (in physical pixels) on a connected monitor?
+    pub fn on_screen(x: i32, y: i32) -> bool {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
+        unsafe { !MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL).is_null() }
+    }
+
     pub const AUTOSTART_SUPPORTED: bool = true;
 
     pub fn autostart_enabled() -> bool {
@@ -197,6 +208,9 @@ mod imp {
         if allowed_url(url) {
             let _ = Command::new("xdg-open").arg(url).spawn();
         }
+    }
+    pub fn on_screen(_: i32, _: i32) -> bool {
+        true
     }
     pub const AUTOSTART_SUPPORTED: bool = false;
     pub fn autostart_enabled() -> bool {

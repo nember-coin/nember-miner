@@ -168,10 +168,24 @@ pub fn check_load(raw: &str) -> u8 {
 
 /// The miner's command-line arguments, matching start-mining.bat line by line
 /// plus the read-only local API (for the status), the GUI's own update check and a
-/// longer wait for the pool's answer.
-pub fn miner_args(c: &MinerConf, api_port: u16, classic: bool) -> Vec<String> {
+/// longer wait for the pool's answer. `pools` are (host:port, password): the first one
+/// is mined on, the others take over in this order when it stops answering.
+pub fn miner_args(c: &MinerConf, pools: &[(&str, &str)], api_port: u16, classic: bool) -> Vec<String> {
     let login = if c.worker.is_empty() { c.address.clone() } else { format!("{}.{}", c.address, c.worker) };
-    let mut a = vec!["-P".to_string(), format!("stratum+tcp://{}@{}", login, c.pool)];
+    let mut a = Vec::new();
+    for (host, password) in pools {
+        let colon = if password.is_empty() { "" } else { ":" };
+        a.push("-P".to_string());
+        a.push(format!("stratum+tcp://{login}{colon}{password}@{host}"));
+    }
+    if pools.len() > 1 {
+        // Without this the miner tries a dead pool 9000 times before the next one
+        // (libpoolprotocols/PoolManager.h). Back to the first pool after 30 minutes.
+        a.push("--farm-retries".into());
+        a.push("3".into());
+        a.push("--failover-timeout".into());
+        a.push("30".into());
+    }
     if c.load < 100 {
         a.push("--gpu-load".into());
         a.push(c.load.to_string());
@@ -215,6 +229,23 @@ pub struct GuiConf {
     pub show_details: bool,
     pub window_width: f32,
     pub window_height: f32,
+    /// "auto", "pick" or "own"; empty in settings from before 0.2.0.
+    pub pool_mode: String,
+    /// Solo instead of shared, for "auto" and the list.
+    pub pool_solo: bool,
+    /// The pool "auto" used last (`pools::Pool::id`).
+    pub pool_last: String,
+    /// The pool chosen in the list.
+    pub pool_pick: String,
+    pub pool_backup: bool,
+    /// The card's speed when it last mined, in H/s, for the estimate.
+    pub last_hashrate: f64,
+    pub widget: bool,
+    pub widget_on_top: bool,
+    pub widget_large: bool,
+    /// Where the widget was left, in points. None = not moved yet.
+    pub widget_x: Option<f32>,
+    pub widget_y: Option<f32>,
 }
 
 impl Default for GuiConf {
@@ -227,6 +258,17 @@ impl Default for GuiConf {
             show_details: false,
             window_width: 480.0,
             window_height: 800.0,
+            pool_mode: String::new(),
+            pool_solo: false,
+            pool_last: String::new(),
+            pool_pick: String::new(),
+            pool_backup: true,
+            last_hashrate: 0.0,
+            widget: false,
+            widget_on_top: true,
+            widget_large: false,
+            widget_x: None,
+            widget_y: None,
         }
     }
 }
@@ -401,21 +443,27 @@ mod tests {
     fn args_match_the_script() {
         let c = MinerConf { address: "Naddr".into(), pool: "pool.nember.org:6364".into(), worker: "pc1".into(), load: 70 };
         assert_eq!(
-            miner_args(&c, 4321, false).join(" "),
+            miner_args(&c, &[(&c.pool, "")], 4321, false).join(" "),
             "-P stratum+tcp://Naddr.pc1@pool.nember.org:6364 --gpu-load 70 --api-bind 127.0.0.1:-4321 --no-update-check --HWMON 2 --tstop 85 --tstart 70 --response-timeout 10 --nocolor"
         );
         let c = MinerConf { worker: String::new(), load: 100, ..c };
         assert_eq!(
-            miner_args(&c, 1, true).join(" "),
+            miner_args(&c, &[(&c.pool, "")], 1, true).join(" "),
             "-P stratum+tcp://Naddr@pool.nember.org:6364 --api-bind 127.0.0.1:-1 --no-update-check --HWMON 1 --tstop 85 --tstart 70 --response-timeout 10"
         );
+        // backups, and a pool that wants a password
+        let a = miner_args(&c, &[("pool.mn:6601", ""), ("hashsmith.duckdns.org:3654", "c=NEMB,mc=NEMB")], 1, false).join(" ");
+        assert!(a.starts_with("-P stratum+tcp://Naddr@pool.mn:6601 -P stratum+tcp://Naddr:c=NEMB,mc=NEMB@hashsmith.duckdns.org:3654 --farm-retries 3 --failover-timeout 30 "), "{a}");
     }
 
     #[test]
     fn gui_conf_defaults_and_short_address() {
         let c: GuiConf = toml::from_str("language = \"et\"").unwrap();
         assert_eq!(c.language, "et");
-        assert!(!c.classic_window);
+        assert!(!c.classic_window && c.pool_backup && c.pool_mode.is_empty() && !c.widget);
+        // settings with a saved widget position survive a round trip
+        let w = GuiConf { widget: true, widget_x: Some(-20.5), widget_y: Some(3.0), ..c.clone() };
+        assert_eq!(toml::from_str::<GuiConf>(&toml::to_string(&w).unwrap()).unwrap(), w);
         assert_eq!(short_address("NQ7xR2abcdefghijkmnopqrstuvwxWk3Fa"), "NQ7x…k3Fa");
     }
 

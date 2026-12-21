@@ -3,6 +3,8 @@ Nember Miner (graphical launcher, beta)
 
 Start here:  Nember Miner GUI.exe
   Paste your Nember address, press "Start mining". That is all.
+  "Choose for me" picks a working pool. You need no account there.
+  "Widget on the desktop" shows the card and the mining in a small window.
 
 The other files:
   nember-miner.exe      the miner itself. The launcher starts it for you.
