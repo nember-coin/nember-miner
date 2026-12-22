@@ -15,6 +15,8 @@
 //!   memory      device paused: insufficient memory
 //!   hot         80 °C, then 87 °C and paused for heat (8–20 s), cooling at 75 °C
 //!               still paused (20–26 s), then 68 °C and mining again
+//!   frozen      connected and mining, but no new job after the first
+//!   failover    changes to the second pool of its command line after 12 s
 //!   spam        200 log lines a second (load test)
 
 use std::io::{BufRead, BufReader, Write};
@@ -40,6 +42,7 @@ fn main() {
         .and_then(|i| args.get(i + 1))
         .and_then(|b| b.rsplit(':').next())
         .and_then(|p| p.trim_start_matches('-').parse().ok());
+    let backup = args.iter().enumerate().filter(|(_, a)| *a == "-P").nth(1).and_then(|(i, _)| args.get(i + 1)).cloned();
     let start = Instant::now();
     let accepted = Arc::new(AtomicU64::new(0));
     let t = || format!("{:02}:{:02}:{:02}", 14, (start.elapsed().as_secs() / 60) % 60, start.elapsed().as_secs() % 60);
@@ -65,7 +68,7 @@ fn main() {
     if let Some(port) = port {
         let accepted = accepted.clone();
         let worker = worker.clone();
-        let host = host.clone();
+        let first = pool.clone();
         std::thread::spawn(move || {
             let Ok(l) = TcpListener::bind(("127.0.0.1", port)) else { return };
             for s in l.incoming().flatten() {
@@ -78,13 +81,14 @@ fn main() {
                 let connected = up >= 2 && !matches!(worker.as_str(), "nonet" | "auth");
                 let hashrate: u64 = if connected && up >= 6 { 7_113_488 + (up % 7) * 9_000 } else { 0 };
                 let hot = worker == "hot";
+                let uri = backup.as_ref().filter(|_| worker == "failover" && up >= 12).unwrap_or(&first);
                 let overheated = hot && (8..26).contains(&up);
                 let paused = (worker == "memory" && up >= 6) || overheated;
                 let acc = accepted.load(Ordering::Relaxed);
                 let reason = if overheated { "\"Overheating\"" } else if paused { "\"Insufficient GPU memory\"" } else { "null" };
                 let temp = if !hot { 55 + (up.min(60) / 10) } else if up < 8 { 80 } else if up < 20 { 87 } else if up < 26 { 75 } else { 68 };
                 let body = format!(
-                    r#"{{"id":1,"jsonrpc":"2.0","result":{{"connection":{{"connected":{connected},"switches":1,"uri":"stratum+tcp://x@{host}"}},"devices":[{{"_index":0,"_mode":"CUDA","hardware":{{"name":"NVIDIA GeForce RTX 3050 8.00 GB","pci":"01:00.0","sensors":[{temp},45,{power}],"type":"GPU"}},"mining":{{"hashrate":"0x{hashrate:08x}","pause_reason":{reason},"paused":{paused},"segment":["0x0","0x1"],"shares":[{acc},0,0,3]}}}}],"host":{{"name":"test","runtime":{up},"version":"nember-miner-1.2.7"}},"mining":{{"difficulty":0.25,"epoch":0,"epoch_changes":1,"hashrate":"0x{hashrate:08x}","shares":[{acc},0,0,3]}},"monitors":{{}}}}}}"#,
+                    r#"{{"id":1,"jsonrpc":"2.0","result":{{"connection":{{"connected":{connected},"switches":1,"uri":"{uri}"}},"devices":[{{"_index":0,"_mode":"CUDA","hardware":{{"name":"NVIDIA GeForce RTX 3050 8.00 GB","pci":"01:00.0","sensors":[{temp},45,{power}],"type":"GPU"}},"mining":{{"hashrate":"0x{hashrate:08x}","pause_reason":{reason},"paused":{paused},"segment":["0x0","0x1"],"shares":[{acc},0,0,3]}}}}],"host":{{"name":"test","runtime":{up},"version":"nember-miner-1.2.7"}},"mining":{{"difficulty":0.25,"epoch":0,"epoch_changes":1,"hashrate":"0x{hashrate:08x}","shares":[{acc},0,0,3]}},"monitors":{{}}}}}}"#,
                     power = if hashrate > 0 { 68.2 } else { 12.0 },
                     hashrate = if paused { 0 } else { hashrate },
                 );
@@ -109,7 +113,7 @@ fn main() {
         _ => {}
     }
     log("i", &format!("stratum  Connected to {host}"));
-    log("i", "stratum  Job #1a2f · diff 0.25");
+    log("i", "stratum  Job: 1a2f0011 block 100 pool");
     log("i", "cuda     GPU0 Generating DAG + Light (2.50 GB) ...");
     std::thread::sleep(Duration::from_secs(4));
     log("i", "cuda     GPU0 DAG ready");
@@ -130,6 +134,9 @@ fn main() {
             std::thread::sleep(Duration::from_secs(1));
         }
         n += 1;
+        if n % 7 == 0 && worker != "frozen" {
+            log("i", &format!("stratum  Job: {n:08x} block {} pool", 100 + n));
+        }
         if n % 5 == 0 {
             let a = accepted.fetch_add(1, Ordering::Relaxed) + 1;
             log("i", &format!("stratum  **Accepted 38 ms. {host} (share {a})"));

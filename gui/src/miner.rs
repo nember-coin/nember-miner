@@ -55,7 +55,7 @@ pub fn hint_for(line: &str) -> Option<Hint> {
         Some(Hint::Driver)
     } else if l.contains("insufficient gpu memory") || l.contains("insufficient memory") || l.contains("out of memory") {
         Some(Hint::Memory)
-    } else if l.contains("worker not authorized") {
+    } else if l.contains("worker ") && l.contains("not authorized") {
         Some(Hint::Auth)
     } else if l.contains("could not resolve host") || l.contains("no more ip addresses") || l.contains("no connection. suspend") {
         Some(Hint::NoNet)
@@ -132,6 +132,13 @@ pub struct LogBuf {
     /// Grows with every line, so the window knows when to redraw.
     pub serial: u64,
     pub hint: Option<Hint>,
+    /// When the pool last sent work.
+    pub last_job: Option<Instant>,
+}
+
+/// "Job: 6ed950df… block 28327 …" from PoolManager. A found share ("Sol: … Job: …") is not new work.
+pub fn is_new_job(line: &str) -> bool {
+    line.contains("Job: ") && !line.contains("Sol: ")
 }
 
 impl LogBuf {
@@ -141,7 +148,11 @@ impl LogBuf {
             return;
         }
         let line = without_sensors(&line);
-        if self.hint == Some(Hint::NoNet) && pool_reached(&line) {
+        if is_new_job(&line) {
+            self.last_job = Some(Instant::now());
+        }
+        // Also a refused login: with backup pools the next pool may accept it.
+        if matches!(self.hint, Some(Hint::NoNet | Hint::Auth)) && pool_reached(&line) {
             self.hint = None;
         }
         if let Some(h) = hint_for(&line) {
@@ -203,6 +214,8 @@ pub struct Stats {
     pub rejected: u64,
     pub runtime_s: u64,
     pub devices: Vec<Device>,
+    /// The pool in use now, as the miner names it (`stratum+tcp://login@host:port`).
+    pub uri: String,
 }
 
 fn hex(v: &serde_json::Value) -> f64 {
@@ -243,6 +256,7 @@ pub fn parse_stats(json: &str) -> Option<Stats> {
         rejected: shares[1].as_u64().unwrap_or(0),
         runtime_s: r["host"]["runtime"].as_u64().unwrap_or(0),
         devices,
+        uri: r["connection"]["uri"].as_str().unwrap_or("").to_string(),
     })
 }
 
@@ -479,12 +493,17 @@ mod tests {
         b.push(" i 21:59:49 <unknown> No connection. Suspend mining ...".into());
         b.push(" i 21:59:56 <unknown> **Accepted 143 ms. pool.nember.org [192.168.1.10:6364]".into());
         assert_eq!(b.hint, None);
-        // a login refusal is not a login, and other hints stay
+        // a login refusal is not a login, but a login at a backup pool afterwards clears it
         assert!(!pool_reached(" i 14:02 stratum  Worker not authorized : Invalid address"));
         let mut b = LogBuf::default();
         b.push("Worker not authorized : Invalid address".into());
         b.push(" i 21:59:56 <unknown> **Accepted 143 ms.".into());
-        assert_eq!(b.hint, Some(Hint::Auth));
+        assert_eq!(b.hint, None);
+        // the miner's own words, with the login in the middle
+        assert_eq!(hint_for(" i 14:02:11 <unknown> Worker Nabc.pc1 not authorized : bad"), Some(Hint::Auth));
+        // new work, but not a found share
+        assert!(is_new_job(" i 14:02:11 <unknown> Job: 6ed950df... block 28327 pool.mn [1.2.3.4:6601]"));
+        assert!(!is_new_job(" cu 00:05:40 cuda-0    Job: 6ed950df... Sol: 0xb2a7 found in 7.20 sec"));
     }
 
     #[test]

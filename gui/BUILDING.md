@@ -51,7 +51,7 @@ languages are marked "beta" until a native speaker has checked them.
   `https://explorer.nember.org/api/mined/<address>` (public, read-only; only the
   address is sent, and it is public anyway). Asked once when a valid address is
   entered, right after Start and every 2 minutes while mining; never while
-  stopped. Shown only for a main-network address on the public pool, because
+  stopped. Shown only for a main-network address on the Nember solo pool, because
   that pool pays each block straight to the miner's address; another pool may
   pay later in a normal transaction. It is the same number as "Blocks found" on
   the explorer's address page and the "Mined" entries for that address in the
@@ -65,8 +65,33 @@ languages are marked "beta" until a native speaker has checked them.
   blocks, a block that lost the race is counted nowhere).
 - The window is fitted to the screen at start: a saved or default height that
   is taller than the screen above the task bar is made shorter.
-- Links open only nember.org, explorer.nember.org, github.com/nember-coin and
-  the Nember Discord invite.
+- Pools (`src/pools.rs`): "Choose for me" (shared or solo), "I choose" (the
+  list) or "My own pool". The addresses are built in; a new pool needs a new
+  release. `https://nember.org/miner-pools.json` may only correct a fee, take a
+  pool out of "Choose for me" or switch it off
+  (`{"pools":{"kobold":{"fee":1.0,"auto":false,"off":false}}}`); without the file
+  the built-in values hold. "Choose for me" takes the lowest fee among pools that
+  answer and find at most 33 % of the blocks (day and week, from the explorer's
+  `/api/network`), and keeps the last pool while its fee is within 0.5 points.
+  It never moves a running miner for a better fee.
+- Is the pool alive: a TCP connection and a stratum `mining.subscribe`, without an
+  address, every 5 minutes (15 while mining). Contacted are the best four for
+  "Choose for me", the shown list for "I choose", none for "My own pool". These
+  pools see the computer's IP address, as any pool does.
+- Backup pools: up to two of the same kind are given to the miner as further
+  `-P` with `--farm-retries 3 --failover-timeout 30`; the miner changes over by
+  itself. A pool that stays connected but sends no work for 15 minutes is
+  avoided for 30 minutes and the miner is started again.
+- The average NEMB a day (shared) or time per block (solo) comes from the card's
+  last measured speed, the network speed and the pool's fee.
+- Look (`src/look.rs`): that of the web wallet. The ember behind the coin is brighter
+  while the card works. Nothing moves, so nothing is redrawn for looks. Start / Stop
+  stays at the bottom of the window, outside the scrolling part. While mining, the
+  settings are shown to read only.
+- Widget (`src/widget.rs`): a second small window without a frame, drawn again only
+  when a number changes. It keeps running while the main window is minimized.
+- Links open only nember.org, explorer.nember.org, github.com/nember-coin, the
+  Nember Discord invite and the listed pools' own pages.
 - It never shows a price, a value in money or a profit estimate.
 
 Settings stay next to the `.exe` (or in `%APPDATA%\Nember Miner` if that folder
@@ -202,6 +227,31 @@ Checked (December 2026, Windows 11, test build with the fake miner):
   build that read the explorer address from an environment variable at run
   time was flagged by Defender's machine-learning check as
   `Trojan:Win32/Bearfoos.A!ml`; the address is now fixed at build time.)
+
+### Pools and widget without real pools
+
+The test build knows five pools on 127.0.0.1 instead of the real ones, and calls
+a pool frozen after 40 s. `tools/fake-explorer.py` also answers for them. Fake
+miner: `failover` moves to the second pool after 12 s, `frozen` gets no new work.
+
+Checked (22 December 2026, Windows 11):
+
+- Test build: list with a dead pool, the pool above 33 % not chosen, change to a
+  backup shown in the window and the widget, a frozen pool replaced after 40 s,
+  the widget still updating while the main window is minimized, its saved place
+  used, a place off the screen ignored.
+- nember-miner 1.2.8 itself: a dead first pool is left after 3 tries (3 s), and the
+  backup gets the right login and password.
+- Release build with an RTX 3050 on a real shared pool, about 2 minutes: 11 shares
+  accepted, 0 rejected, no visible difference in speed with and without the widget.
+- Windows Defender (signatures 1.467.106.0) removed earlier 0.2.0-beta builds as
+  `Trojan:Win32/Bearfoos.A!ml`, a machine-learning verdict, minutes after a manual scan
+  had found nothing. The final build was not flagged in its first minutes (1.467.113.0),
+  which proves little. Report the final file to Microsoft before a release.
+- Load on the computer with the new look (test build): 1.2 % of one core with the window
+  open, 0.3 % with only the widget, about 90 MB of memory.
+
+Not yet checked: Win+D, two monitors with different scaling, several cards.
 
 ## Load on the computer
 
