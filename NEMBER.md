@@ -11,7 +11,7 @@ plan). It does not mine Ravencoin, and Ravencoin miners cannot mine Nember.
 Nember changes
 --------------
 
-- **EmberPow** (same change as the node, `nember-coin/nember` PR #24 and its
+- **EmberPow** (same change as the node, `nember-coin/nember`,
   `doc/CHANGES.md` item 7):
   - signature `NEMBER-EMBERPOW` instead of Ravencoin's 15 letters, in the
     CPU library and in the CUDA and OpenCL kernels;
@@ -173,9 +173,10 @@ Antivirus programs often flag crypto miners, honest ones too. On the test PC
 Windows Defender quarantined the locally built `kawpowminer.exe` as
 `Trojan:Win32/Bearfoos.B!ml` and `Trojan:Script/Wacatac.B!ml` (`!ml` = a
 machine-learning guess, not a known virus). Check a download against its
-SHA256 checksum first; if it matches, allow only the miner's folder. Never
-turn the antivirus off. Signed releases are planned, and each release is
-reported to Microsoft as a false positive.
+SHA256 checksum first; if it matches, allow only the program files
+`nember-miner.exe` and `Nember Miner GUI.exe`. Never turn the antivirus off.
+Since 1.2.8 the checksum list is signed (`SHA256SUMS.asc`); the program files
+are not code-signed yet. Current status: https://nember.org/docs/antivirus/
 
 Quick start
 -----------

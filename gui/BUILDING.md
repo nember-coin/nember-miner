@@ -5,7 +5,7 @@ by itself and does not change the miner. The classic `nember-miner.exe` and
 `start-mining.bat` keep working exactly as before; both read and write the same
 `nember-miner.conf`.
 
-Status: **beta** (`0.1.0-beta`). English texts are reviewed; the other
+Status: **beta** (`0.2.0-beta`). English texts are reviewed; the other
 languages are marked "beta" until a native speaker has checked them.
 
 ## What it does
