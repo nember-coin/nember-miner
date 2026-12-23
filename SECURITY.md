@@ -47,3 +47,8 @@ Verifying releases
 Every release file comes with a SHA256 checksum. Compare the checksum of your
 download with the published one before running it. If an antivirus flags the
 miner, check the checksum first; never turn the antivirus off.
+
+Since nember-miner 1.2.8 the `SHA256SUMS` file is signed (`SHA256SUMS.asc`)
+with the Nember release key, fingerprint
+`AA67 DC55 D447 A017 DAD4  B7F8 23C2 0160 0D6C 94C0`. How to check:
+https://nember.org/docs/security/#check-the-signature
