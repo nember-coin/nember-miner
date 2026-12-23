@@ -1,3 +1,7 @@
+> **Original kawpowminer document.** Parts of it are out of date. For Nember see
+> the [README](https://github.com/nember-coin/nember-miner#readme) and
+> [NEMBER.md](https://github.com/nember-coin/nember-miner/blob/main/NEMBER.md).
+
 # ethash-kernels
 For whatever reason, Zawawawa released his Ethash kernels as open source code. This repo is a verbaitm copy of that code with a simplistic build environment and [kawpowminer](https://github.com/gangnamtestnet/kawpowminer) as a target. Although the code for kawpowminer has yet to be released.
 

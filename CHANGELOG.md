@@ -1,3 +1,7 @@
+> **Changelog of ethminer, the origin of this program.** What changed in
+> `nember-miner` is in the notes of each
+> [release](https://github.com/nember-coin/nember-miner/releases).
+
 # Changelog
 
 All notable changes to this project will be documented in this file.
