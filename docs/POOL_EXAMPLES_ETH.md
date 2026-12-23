@@ -1,3 +1,7 @@
+> **Original kawpowminer document.** Parts of it are out of date. For Nember see
+> the [README](https://github.com/nember-coin/nember-miner#readme) and
+> [NEMBER.md](https://github.com/nember-coin/nember-miner/blob/main/NEMBER.md).
+
 # Pool Examples for ETH
 
 Pool connection definition is issued via `-P` argument which has this syntax:
