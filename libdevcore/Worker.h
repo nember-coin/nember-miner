@@ -30,6 +30,7 @@
 #include "Guards.h"
 
 extern bool g_exitOnError;
+extern std::atomic<bool> g_workerFailed;  // The program ends because a device failed
 
 namespace dev
 {
@@ -68,6 +69,9 @@ public:
 
 private:
     virtual void workLoop() = 0;
+
+    /// Whether the program should end when this worker keeps failing (nothing else is left).
+    virtual bool exitWhenBroken() const { return true; }
 
     std::string m_name;
 

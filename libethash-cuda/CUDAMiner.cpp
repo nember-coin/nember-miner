@@ -109,7 +109,9 @@ bool CUDAMiner::initEpoch_internal()
     auto startInit = std::chrono::steady_clock::now();
     size_t RequiredMemory = (m_epochContext.dagSize + m_epochContext.lightSize);
 
-    size_t FreeMemory = m_deviceDescriptor.freeMemory;
+    // Asked every time: the user may have closed a game since the last try
+    size_t FreeMemory = 0, TotalMemory = 0;
+    CUDA_SAFE_CALL(cudaMemGetInfo(&FreeMemory, &TotalMemory));
     FreeMemory += m_allocated_memory_dag;
     FreeMemory += m_allocated_memory_light_cache;
 
@@ -136,8 +138,12 @@ bool CUDAMiner::initEpoch_internal()
             m_allocated_memory_light_cache < m_epochContext.lightSize)
         {
             // Release previously allocated memory for dag and light
-            if (m_device_light) CUDA_SAFE_CALL(cudaFree(reinterpret_cast<void*>(m_device_light)));
-            if (m_device_dag) CUDA_SAFE_CALL(cudaFree(reinterpret_cast<void*>(m_device_dag)));
+            hash64_t* old_light = m_device_light;
+            hash64_t* old_dag = m_device_dag;
+            m_device_light = m_device_dag = nullptr;
+            m_allocated_memory_light_cache = m_allocated_memory_dag = 0;
+            if (old_light) CUDA_SAFE_CALL(cudaFree(reinterpret_cast<void*>(old_light)));
+            if (old_dag) CUDA_SAFE_CALL(cudaFree(reinterpret_cast<void*>(old_dag)));
 
             cudalog << "Generating DAG + Light : "
                     << dev::getFormattedMemory((double)RequiredMemory);
@@ -182,17 +188,55 @@ bool CUDAMiner::initEpoch_internal()
         pause(MinerPauseEnum::PauseDueToInitEpochError);
         retVar = true;
     }
-    catch (std::runtime_error const& _e)
-    {
-        cwarn << "Fatal GPU error: " << _e.what();
-        cwarn << "Terminating.";
-        exit(-1);
-    }
 
     return retVar;
 }
 
 void CUDAMiner::workLoop()
+{
+    // Whatever ends the loop, the compile thread must be done and the device
+    // free before this returns: the next try starts from nothing.
+    try
+    {
+        mine();
+    }
+    catch (cuda_runtime_error const& _e)
+    {
+        releaseDevice();
+        throw std::runtime_error(string("GPU error: ") + _e.what());
+    }
+    catch (...)
+    {
+        releaseDevice();
+        throw;
+    }
+    releaseDevice();
+}
+
+void CUDAMiner::releaseDevice()
+{
+    joinCompile(true);
+    m_nextProgpowPeriod = 0;
+
+    // Frees the memory, the streams and the kernels of the device
+    cudaDeviceReset();
+    m_device_dag = nullptr;
+    m_device_light = nullptr;
+    m_allocated_memory_dag = 0;
+    m_allocated_memory_light_cache = 0;
+    m_current_target = 0;
+    m_kernelCompIx = 0;
+    m_kernelExecIx = 1;
+    for (int i = 0; i < 2; i++)
+    {
+        m_kernel[i] = nullptr;
+        m_module[i] = nullptr;
+    }
+    m_search_buf.clear();
+    m_streams.clear();
+}
+
+void CUDAMiner::mine()
 {
     WorkPackage current;
     current.header = h256();
@@ -203,73 +247,75 @@ void CUDAMiner::workLoop()
     m_streams.resize(m_settings.streams);
 
     if (!initDevice())
-        return;
+        throw std::runtime_error("the device could not be started");
 
-    try
+    while (!shouldStop())
     {
-        while (!shouldStop())
+        // Wait for work or 3 seconds (whichever the first)
+        const WorkPackage w = work();
+        if (!w)
         {
-            // Wait for work or 3 seconds (whichever the first)
-            const WorkPackage w = work();
-            if (!w)
+            if (epochRetryDue())
             {
-                boost::system_time const timeout =
-                    boost::get_system_time() + boost::posix_time::seconds(3);
-                boost::mutex::scoped_lock l(x_work);
-                m_new_work_signal.timed_wait(l, timeout);
+                initEpoch();
                 continue;
             }
-
-            if (old_epoch != w.epoch)
-            {
-                if (!initEpoch())
-                    break;  // This will simply exit the thread
-                old_epoch = w.epoch;
-                continue;
-            }
-            uint64_t period_seed = w.block / PROGPOW_PERIOD;
-            if (m_nextProgpowPeriod == 0)
-            {
-                m_nextProgpowPeriod = period_seed;
-                m_compileThread = new boost::thread(boost::bind(&CUDAMiner::asyncCompile, this));
-            }
-            if (old_period_seed != period_seed)
-            {
-                m_compileThread->join();
-                // sanity check the next kernel
-                if (period_seed != m_nextProgpowPeriod)
-                {
-                    // This shouldn't happen!!! Try to recover
-                    m_nextProgpowPeriod = period_seed;
-                    m_compileThread =
-                        new boost::thread(boost::bind(&CUDAMiner::asyncCompile, this));
-                    m_compileThread->join();
-                }
-                old_period_seed = period_seed;
-                m_kernelExecIx ^= 1;
-                cudalog << "Launching period " << period_seed << " ProgPow kernel";
-                m_nextProgpowPeriod = period_seed + 1;
-                m_compileThread = new boost::thread(boost::bind(&CUDAMiner::asyncCompile, this));
-            }
-            // Epoch change ?
-
-            // Persist most recent job.
-            // Job's differences should be handled at higher level
-            current = w;
-            uint64_t upper64OfBoundary = (uint64_t)(u64)((u256)w.get_boundary() >> 192);
-
-            // Eventually start searching
-            search(current.header.data(), upper64OfBoundary, current.startNonce, w);
+            boost::system_time const timeout =
+                boost::get_system_time() + boost::posix_time::seconds(3);
+            boost::mutex::scoped_lock l(x_work);
+            m_new_work_signal.timed_wait(l, timeout);
+            continue;
         }
 
-        // Reset miner and stop working
-        CUDA_SAFE_CALL(cudaDeviceReset());
-    }
-    catch (cuda_runtime_error const& _e)
-    {
-        string _what = "GPU error: ";
-        _what.append(_e.what());
-        throw std::runtime_error(_what);
+        if (old_epoch != w.epoch)
+        {
+            if (!initEpoch())
+                break;  // Only when stopping
+            old_epoch = w.epoch;
+            continue;
+        }
+        uint64_t period_seed = w.block / PROGPOW_PERIOD;
+        if (m_nextProgpowPeriod == 0)
+        {
+            m_nextProgpowPeriod = period_seed;
+            startCompile([this]() { asyncCompile(); });
+        }
+        if (old_period_seed != period_seed)
+        {
+            joinCompile();
+            // sanity check the next kernel
+            if (period_seed != m_nextProgpowPeriod)
+            {
+                // The new work is not in the period compiled ahead: work was missed
+                // (pause, lost pool connection) or went back. That compile has already
+                // flipped m_kernelCompIx to the kernel in use, so point it back at the
+                // other one, which is the one launched below.
+                m_kernelCompIx = m_kernelExecIx ^ 1;
+                m_nextProgpowPeriod = period_seed;
+                startCompile([this]() { asyncCompile(); });
+                joinCompile();
+            }
+            old_period_seed = period_seed;
+            m_kernelExecIx ^= 1;
+            cudalog << "Launching period " << period_seed << " ProgPow kernel";
+            m_nextProgpowPeriod = period_seed + 1;
+            startCompile([this]() { asyncCompile(); });
+        }
+
+        // Persist most recent job.
+        // Job's differences should be handled at higher level
+        current = w;
+        uint64_t upper64OfBoundary = (uint64_t)(u64)((u256)w.get_boundary() >> 192);
+
+        // The same job again, for example with a new share target or after a pause: go on
+        // where the last search ended instead of repeating its nonces.
+        const bool again =
+            w.header == m_searchedHeader && w.startNonce == m_searchedStart;
+        m_searchedHeader = w.header;
+        m_searchedStart = w.startNonce;
+
+        // Eventually start searching
+        search(current.header.data(), upper64OfBoundary, again ? m_nextNonce : w.startNonce, w);
     }
 }
 
@@ -340,7 +386,7 @@ void CUDAMiner::enumDevices(std::map<string, DeviceDescriptor>& _DevicesCollecti
                 (to_string(props.major) + "." + to_string(props.minor));
             deviceDescriptor.cuComputeMajor = props.major;
             deviceDescriptor.cuComputeMinor = props.minor;
-            CUDA_SAFE_CALL(cudaMemGetInfo(&deviceDescriptor.freeMemory, &deviceDescriptor.totalMemory));
+            deviceDescriptor.freeMemory = props.totalGlobalMem;  // Measured in initEpoch_internal
             _DevicesCollection[uniqueId] = deviceDescriptor;
         }
         catch (const cuda_runtime_error& _e)
@@ -352,22 +398,31 @@ void CUDAMiner::enumDevices(std::map<string, DeviceDescriptor>& _DevicesCollecti
 
 void CUDAMiner::asyncCompile()
 {
-    auto saveName = getThreadName();
-    setThreadName(name().c_str());
+    CU_SAFE_CALL(cuDriver().cuCtxSetCurrent(m_context));
 
-    if (!dropThreadPriority())
-        cudalog << "Unable to lower compiler priority.";
-
-    cuDriver().cuCtxSetCurrent(m_context);
-
-    compileKernel(m_nextProgpowPeriod, m_epochContext.dagNumItems / 2, m_kernel[m_kernelCompIx]);
-
-    setThreadName(saveName.c_str());
+    compileKernel(m_nextProgpowPeriod, m_epochContext.dagNumItems / 2, m_kernelCompIx);
 
     m_kernelCompIx ^= 1;
 }
 
-void CUDAMiner::compileKernel(uint64_t period_seed, uint64_t dag_elms, CUfunction& kernel)
+/// The compute level to compile for: the one of the card or, for a card newer than this
+/// compiler, the highest level the compiler knows (the driver translates it).
+static int compileArch(int _card)
+{
+    int count = 0;
+    if (nvrtcGetNumSupportedArchs(&count) != NVRTC_SUCCESS || count <= 0)
+        return _card;
+    std::vector<int> archs(count);
+    if (nvrtcGetSupportedArchs(archs.data()) != NVRTC_SUCCESS)
+        return _card;
+    int best = 0;
+    for (int arch : archs)
+        if (arch <= _card)
+            best = std::max(best, arch);
+    return best ? best : _card;
+}
+
+void CUDAMiner::compileKernel(uint64_t period_seed, uint64_t dag_elms, unsigned slot)
 {
     const char* name = "progpow_search";
 
@@ -376,7 +431,8 @@ void CUDAMiner::compileKernel(uint64_t period_seed, uint64_t dag_elms, CUfunctio
 
     std::string tmpDir;
 #ifdef _WIN32
-    tmpDir = getenv("TEMP");
+    const char* temp = getenv("TEMP");
+    tmpDir = temp ? temp : ".";
 #else
     tmpDir = "/tmp";
 #endif
@@ -400,7 +456,8 @@ void CUDAMiner::compileKernel(uint64_t period_seed, uint64_t dag_elms, CUfunctio
         NULL));                                // includeNames
 
     NVRTC_SAFE_CALL(nvrtcAddNameExpression(prog, name));
-    std::string op_arch = "--gpu-architecture=compute_" + to_string(m_deviceDescriptor.cuComputeMajor) + to_string(m_deviceDescriptor.cuComputeMinor);
+    std::string op_arch = "--gpu-architecture=compute_" + to_string(compileArch(
+        m_deviceDescriptor.cuComputeMajor * 10 + m_deviceDescriptor.cuComputeMinor));
     std::string op_dag = "-DPROGPOW_DAG_ELEMENTS=" + to_string(dag_elms);
 
     const char* opts[] = {op_arch.c_str(), op_dag.c_str(), "-lineinfo"};
@@ -444,8 +501,15 @@ void CUDAMiner::compileKernel(uint64_t period_seed, uint64_t dag_elms, CUfunctio
         (void*)(1),
         (void*)(1)
     };
-    CUmodule module;
-    CU_SAFE_CALL(cuDriver().cuModuleLoadDataEx(&module, ptx, 6, jitOpt, jitOptVal));
+    // This slot is not the one in use, so its old kernel can go
+    m_kernel[slot] = nullptr;
+    if (m_module[slot])
+    {
+        CUmodule old = m_module[slot];
+        m_module[slot] = nullptr;
+        CU_SAFE_CALL(cuDriver().cuModuleUnload(old));
+    }
+    CU_SAFE_CALL(cuDriver().cuModuleLoadDataEx(&m_module[slot], ptx, 6, jitOpt, jitOptVal));
 #ifdef DEV_BUILD
     if (g_logOptions & LOG_COMPILE)
     {
@@ -465,7 +529,7 @@ void CUDAMiner::compileKernel(uint64_t period_seed, uint64_t dag_elms, CUfunctio
         cudalog << "Mangled name: " << mangledName;
     }
 #endif
-    CU_SAFE_CALL(cuDriver().cuModuleGetFunction(&kernel, module, mangledName));
+    CU_SAFE_CALL(cuDriver().cuModuleGetFunction(&m_kernel[slot], m_module[slot], mangledName));
 
     // Destroy the program.
     NVRTC_SAFE_CALL(nvrtcDestroyProgram(&prog));
@@ -639,6 +703,9 @@ void CUDAMiner::search(
             }
         }
     }
+
+    // Everything below was launched; the last round only collected results
+    m_nextNonce = start_nonce - m_streams_batch_size;
 
 #ifdef DEV_BUILD
     // Optionally log job switch time

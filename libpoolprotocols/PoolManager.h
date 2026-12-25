@@ -23,14 +23,14 @@ struct PoolSettings
 {
     std::vector<std::shared_ptr<URI>> connections;  // List of connection definitions
     unsigned getWorkPollInterval = 500;             // Interval (ms) between getwork requests
-    unsigned noWorkTimeout = 100000;       // If no new jobs in this number of seconds drop connection
-    unsigned noResponseTimeout = 2;     // If no response in this number of seconds drop connection
+    unsigned noWorkTimeout = 900;       // If no new jobs in this number of seconds drop connection
+    unsigned noResponseTimeout = 10;    // If no response in this number of seconds drop connection
     unsigned poolFailoverTimeout = 0;   // Return to primary pool after this number of minutes
     bool reportHashrate = false;        // Whether or not to report hashrate to pool
     unsigned hashRateInterval = 60;     // Interval in seconds among hashrate submissions
     std::string hashRateId =
         h256::random().hex(HexPrefix::Add);  // Unique identifier for HashRate submission
-    unsigned connectionMaxRetries = 9000;  // Max number of connection retries
+    unsigned connectionMaxRetries = 3;  // Failed connections before the next pool is tried
     unsigned benchmarkBlock = 0;        // Block number used by SimulateClient to test performances
     float benchmarkDiff = 1.0;          // Difficulty used by SimulateClient to test performances
 };
@@ -58,6 +58,7 @@ public:
 
 private:
     void rotateConnect();
+    void scheduleConnect();
 
     void setClientHandlers();
 
@@ -75,6 +76,7 @@ private:
     std::atomic<bool> m_async_pending = {false};
 
     unsigned m_connectionAttempt = 0;
+    unsigned m_failures = 0;  // Connections in a row that brought no work
 
     std::string m_selectedHost = "";  // Holds host name (and endpoint) of selected connection
     std::atomic<unsigned> m_connectionSwitches = {0};
@@ -86,6 +88,7 @@ private:
     boost::asio::io_service::strand m_io_strand;
     boost::asio::deadline_timer m_failovertimer;
     boost::asio::deadline_timer m_submithrtimer;
+    boost::asio::deadline_timer m_reconnecttimer;
 
     std::unique_ptr<PoolClient> p_client = nullptr;
 

@@ -153,6 +153,8 @@ double dev::getHashesToTarget(string _target)
     static BigInteger dividend(
         "0xffff000000000000000000000000000000000000000000000000000000000000");
     BigInteger divisor(_target);
+    if (divisor == 0)
+        return 0.0;
     return double(dividend / divisor);
 }
 

@@ -125,7 +125,7 @@ URI::URI(std::string uri, bool _sim) : m_uri{std::move(uri)}
     std::regex sch_auth("^([a-zA-Z0-9\\+]{1,})\\:\\/\\/(.*)$");
     std::smatch matches;
     if (!std::regex_search(m_uri, matches, sch_auth, std::regex_constants::match_default))
-        return;
+        throw std::runtime_error("The address must start with a scheme, for example stratum+tcp://");
 
     // Split scheme and authoority
     // Authority MUST be valued
@@ -277,9 +277,15 @@ URI::URI(std::string uri, bool _sim) : m_uri{std::move(uri)}
         m_host = m_hostinfo;
     }
 
+    // IPv6 addresses are written in brackets: [::1]:6364
+    if (m_host.size() > 2 && m_host.front() == '[' && m_host.back() == ']')
+        m_host = m_host.substr(1, m_host.size() - 2);
+
     // Host info must be present and valued
     if (m_host.empty())
         throw std::runtime_error("Missing host");
+    if (!m_port && !_sim && m_host != "exit")
+        throw std::runtime_error("Missing port, for example pool.nember.org:6364");
 
     /*
       Eventually split path info into path query fragment
@@ -325,6 +331,10 @@ URI::URI(std::string uri, bool _sim) : m_uri{std::move(uri)}
 
         }
     }
+
+    // A lone trailing slash is not part of the login name
+    if (m_path == "/")
+        m_path.clear();
 
     // Determine host type
     boost::system::error_code ec;

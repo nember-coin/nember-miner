@@ -1,5 +1,8 @@
 #include "ApiServer.h"
 
+#include <future>
+#include <set>
+
 #include <kawpowminer/buildinfo.h>
 #include <kawpowminer/nember_version.h>
 
@@ -247,30 +250,33 @@ void ApiServer::start()
     if (m_portnumber == 0)
         return;
 
-    tcp::endpoint endpoint(boost::asio::ip::address::from_string(m_address), m_portnumber);
-
     // Try to bind to port number
     // if exception occurs it may be due to the fact that
     // requested port is already in use by another service
     try
     {
+        tcp::endpoint endpoint(boost::asio::ip::address::from_string(m_address), m_portnumber);
         m_acceptor.open(endpoint.protocol());
+#if !defined(_WIN32)
+        // On Windows this would let two programs share the port instead of failing
         m_acceptor.set_option(boost::asio::ip::tcp::acceptor::reuse_address(true));
+#endif
         m_acceptor.bind(endpoint);
         m_acceptor.listen(64);
     }
     catch (const std::exception&)
     {
-        cwarn << "Could not start API server on port: " +
-                     to_string(m_acceptor.local_endpoint().port());
+        boost::system::error_code ignored;
+        m_acceptor.close(ignored);
+        cwarn << "Could not start API server on port: " + to_string(m_portnumber);
         cwarn << "Ensure port is not in use by another service";
         return;
     }
 
     cnote << "Api server listening on port " + to_string(m_acceptor.local_endpoint().port())
           << (m_password.empty() ? "." : ". Authentication needed.");
-    m_workThread = std::thread{boost::bind(&ApiServer::begin_accept, this)};
     m_running.store(true, std::memory_order_relaxed);
+    m_io_strand.post(boost::bind(&ApiServer::begin_accept, this));
 }
 
 void ApiServer::stop()
@@ -279,13 +285,17 @@ void ApiServer::stop()
     if (!m_running.load(std::memory_order_relaxed))
         return;
 
-    m_acceptor.cancel();
-    m_acceptor.close();
-    m_workThread.join();
     m_running.store(false, std::memory_order_relaxed);
 
-    // Dispose all sessions (if any)
-    m_sessions.clear();
+    // The sessions belong to the io thread, so they are closed there
+    std::promise<void> done;
+    m_io_strand.post([&]() {
+        boost::system::error_code ignored;
+        m_acceptor.close(ignored);
+        m_sessions.clear();
+        done.set_value();
+    });
+    done.get_future().wait_for(std::chrono::seconds(2));
 }
 
 void ApiServer::begin_accept()
@@ -304,6 +314,8 @@ void ApiServer::handle_accept(std::shared_ptr<ApiConnection> session, boost::sys
 {
     // Start new connection
     // cnote << "ApiServer::handle_accept";
+    if (!isRunning())
+        return;
     if (!ec)
     {
         session->onDisconnected([&](int id) {
@@ -319,12 +331,29 @@ void ApiServer::handle_accept(std::shared_ptr<ApiConnection> session, boost::sys
             }
         });
         m_sessions.push_back(session);
-        cnote << "New API session from " << session->socket().remote_endpoint();
+        if (g_logOptions & LOG_API)
+        {
+            boost::system::error_code gone;  // It may have hung up already
+            const auto from = session->socket().remote_endpoint(gone);
+            if (!gone)
+                cnote << "New API session from " << from;
+        }
         session->start();
     }
     else
     {
         session.reset();
+        if (ec == boost::asio::error::operation_aborted)
+            return;
+
+        // For example out of file handles: wait a little instead of spinning
+        auto timer = std::make_shared<boost::asio::deadline_timer>(
+            g_io_service, boost::posix_time::seconds(1));
+        timer->async_wait(m_io_strand.wrap([this, timer](const boost::system::error_code& err) {
+            if (!err)
+                begin_accept();
+        }));
+        return;
     }
 
     // Resubmit new accept
@@ -334,9 +363,6 @@ void ApiServer::handle_accept(std::shared_ptr<ApiConnection> session, boost::sys
 void ApiConnection::disconnect()
 {
     // cnote << "ApiConnection::disconnect";
-
-    // Cancel pending operations
-    m_socket.cancel();
 
     if (m_socket.is_open())
     {
@@ -447,7 +473,12 @@ void ApiConnection::processRequest(Json::Value& jRequest, Json::Value& jResponse
     }
 
     assert(m_is_authenticated);
-    cnote << "API : Method " << _method << " requested";
+    // Programs that show the miner's state ask for it every few seconds, so those
+    // requests are logged only on demand (-v 4). Commands are always logged.
+    static const std::set<std::string> reading = {"miner_getstat1", "miner_getstatdetail",
+        "miner_ping", "miner_getconnections", "miner_getscramblerinfo"};
+    if ((g_logOptions & LOG_API) || !reading.count(_method))
+        cnote << "API : Method " << _method << " requested";
     if (_method == "miner_getstat1")
     {
         jResponse["result"] = getMinerStat1();
@@ -460,6 +491,9 @@ void ApiConnection::processRequest(Json::Value& jRequest, Json::Value& jResponse
 
     else if (_method == "miner_shuffle")
     {
+        if (!checkApiWriteAccess(m_readonly, jResponse))
+            return;
+
         // Gives nonce scrambler a new range
         jResponse["result"] = true;
         Farm::f().shuffle();
@@ -637,7 +671,7 @@ void ApiConnection::processRequest(Json::Value& jRequest, Json::Value& jResponse
             {
                 try
                 {
-                    nonce = std::stoul(nonceHex, nullptr, 16);
+                    nonce = std::stoull(nonceHex, nullptr, 16);
                 }
                 catch (const std::exception&)
                 {
@@ -671,7 +705,7 @@ void ApiConnection::processRequest(Json::Value& jRequest, Json::Value& jResponse
         if (exp < 10)
             exp = 10;  // Not below
         if (exp > 50)
-            exp = 40;  // Not above
+            exp = 50;  // Not above
         Farm::f().set_nonce_scrambler(nonce);
         Farm::f().set_nonce_segment_width(exp);
         jResponse["result"] = true;
@@ -748,7 +782,7 @@ void ApiConnection::processRequest(Json::Value& jRequest, Json::Value& jResponse
 void ApiConnection::recvSocketData()
 {
     boost::asio::async_read(m_socket, m_recvBuffer, boost::asio::transfer_at_least(1),
-        m_io_strand.wrap(boost::bind(&ApiConnection::onRecvSocketDataCompleted, this,
+        m_io_strand.wrap(boost::bind(&ApiConnection::onRecvSocketDataCompleted, shared_from_this(),
             boost::asio::placeholders::error, boost::asio::placeholders::bytes_transferred)));
 }
 
@@ -776,8 +810,18 @@ void ApiConnection::onRecvSocketDataCompleted(
         std::string linedelimiter;
         std::size_t linedelimiteroffset;
 
+        if (m_message.size() > 65536)
+        {
+            // No request is this long
+            disconnect();
+            return;
+        }
+
         if (m_message.size() < 4)
-            return;  // Wait for other data to come in
+        {
+            recvSocketData();  // Wait for other data to come in
+            return;
+        }
 
         if (std::regex_search(
                 m_message, http_matches, http_pattern, std::regex_constants::match_default))
@@ -798,6 +842,21 @@ void ApiConnection::onRecvSocketDataCompleted(
                    << "Content-Type: text/plain\r\n"
                    << "Content-Length: " << what.size() << "\r\n\r\n"
                    << what << "\r\n";
+                sendSocketData(ss.str(), true);
+                m_message.clear();
+                return;
+            }
+
+            // The page shows what the API password protects
+            if (!m_is_authenticated)
+            {
+                std::string what = "The API is protected by a password, use JSON-RPC";
+                std::stringstream ss;
+                ss << http_ver << " "
+                   << "403 Forbidden\r\n"
+                   << "Content-Type: text/plain\r\n"
+                   << "Content-Length: " << what.size() << "\r\n\r\n"
+                   << what;
                 sendSocketData(ss.str(), true);
                 m_message.clear();
                 return;
@@ -836,7 +895,7 @@ void ApiConnection::onRecvSocketDataCompleted(
                     std::string body = getHttpMinerStatDetail();
                     ss.clear();
                     ss << http_ver << " "
-                       << "200 Ok Error\r\n"
+                       << "200 OK\r\n"
                        << "Server: " << (std::string(NEMBER_DISPLAY_NAME "-") + kawpowminer_get_buildinfo()->project_version)
                        << "\r\n"
                        << "Content-Type: text/html; charset=utf-8\r\n"
@@ -955,18 +1014,29 @@ void ApiConnection::sendSocketData(std::string const& _s, bool _disconnect)
 {
     if (!m_socket.is_open())
         return;
-    std::ostream os(&m_sendBuffer);
-    os << _s;
+    // One write at a time: the next one starts when this one is done
+    m_sendQueue.emplace_back(_s, _disconnect);
+    if (m_sendQueue.size() == 1)
+        sendNext();
+}
 
-    async_write(m_socket, m_sendBuffer,
-        m_io_strand.wrap(boost::bind(&ApiConnection::onSendSocketDataCompleted, this,
-            boost::asio::placeholders::error, _disconnect)));
+void ApiConnection::sendNext()
+{
+    async_write(m_socket, boost::asio::buffer(m_sendQueue.front().first),
+        m_io_strand.wrap(boost::bind(&ApiConnection::onSendSocketDataCompleted, shared_from_this(),
+            boost::asio::placeholders::error, m_sendQueue.front().second)));
 }
 
 void ApiConnection::onSendSocketDataCompleted(const boost::system::error_code& ec, bool _disconnect)
 {
     if (ec || _disconnect)
+    {
         disconnect();
+        return;
+    }
+    m_sendQueue.pop_front();
+    if (!m_sendQueue.empty())
+        sendNext();
 }
 
 Json::Value ApiConnection::getMinerStat1()
@@ -989,7 +1059,8 @@ Json::Value ApiConnection::getMinerStat1()
                << t.farm.solutions.accepted << ";" << t.farm.solutions.rejected;
     totalMhDcr << "0;0;0";                            // DualMining not supported
     invalidStats << t.farm.solutions.failed << ";0";  // Invalid + Pool switches
-    poolAddresses << connection->Host() << ':' << connection->Port();
+    if (connection)
+        poolAddresses << connection->Host() << ':' << connection->Port();
     invalidStats << ";0;0";  // DualMining not supported
 
     int gpuIndex;

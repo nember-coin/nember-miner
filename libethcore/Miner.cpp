@@ -39,11 +39,8 @@ void Miner::setWork(WorkPackage const& _work)
 
         boost::mutex::scoped_lock l(x_work);
 
-        // Void work if this miner is paused
-        if (paused())
-            m_work.header = h256();
-        else
-            m_work = _work;
+        // Kept while paused too, so the miner can go on at once when it resumes (see work())
+        m_work = _work;
 
 #ifdef DEV_BUILD
         m_workSwitchStart = std::chrono::steady_clock::now();
@@ -55,9 +52,16 @@ void Miner::setWork(WorkPackage const& _work)
 
 void Miner::pause(MinerPauseEnum what) 
 {
-    boost::mutex::scoped_lock l(x_pause);
-    m_pauseFlags.set(what);
-    m_work.header = h256();
+    {
+        boost::mutex::scoped_lock l(x_pause);
+        m_pauseFlags.set(what);
+    }
+    if (what == MinerPauseEnum::PauseDueToFarmPaused)
+    {
+        // The connection is gone and its job with it
+        boost::mutex::scoped_lock l(x_work);
+        m_work.header = h256();
+    }
     kick_miner();
 }
 
@@ -105,14 +109,13 @@ std::string Miner::pausedString()
 
 void Miner::resume(MinerPauseEnum fromwhat) 
 {
-    boost::mutex::scoped_lock l(x_pause);
-    m_pauseFlags.reset(fromwhat);
-    //if (!m_pauseFlags.any())
-    //{
-    //    // TODO Push most recent job from farm ?
-    //    // If we do not push a new job the miner will stay idle
-    //    // till a new job arrives
-    //}
+    {
+        boost::mutex::scoped_lock l(x_pause);
+        if (!m_pauseFlags.test(fromwhat))
+            return;
+        m_pauseFlags.reset(fromwhat);
+    }
+    kick_miner();
 }
 
 float Miner::RetrieveHashRate() noexcept
@@ -137,7 +140,10 @@ bool Miner::initEpoch()
     // this instance to become current
     if (s_dagLoadMode == DAG_LOAD_MODE_SEQUENTIAL)
     {
-        while (s_dagLoadIndex < m_index)
+        // A device that failed or is paused never takes its turn, so do not wait forever
+        const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(3);
+        while (s_dagLoadIndex < m_index && !shouldStop() &&
+               std::chrono::steady_clock::now() < until)
         {
             boost::system_time const timeout =
                 boost::get_system_time() + boost::posix_time::seconds(3);
@@ -151,6 +157,7 @@ bool Miner::initEpoch()
     // Run the internal initialization
     // specific for miner
     bool result = initEpoch_internal();
+    m_lastEpochInit = std::chrono::steady_clock::now();
 
     // Advance to next miner or reset to zero for 
     // next run if all have processed
@@ -168,6 +175,11 @@ bool Miner::initEpoch()
 
 WorkPackage Miner::work() const
 {
+    {
+        boost::mutex::scoped_lock l(x_pause);
+        if (m_pauseFlags.any())
+            return WorkPackage();
+    }
     boost::mutex::scoped_lock l(x_work);
     return m_work;
 }
@@ -222,6 +234,43 @@ void Miner::gpuLoadSleep(
     m_gpuLoadDebt = std::max(m_gpuLoadDebt, -microseconds(seconds(1)));
 }
 
+void Miner::startCompile(std::function<void()> _compile)
+{
+    joinCompile();
+    m_compileThread.reset(new boost::thread([this, _compile]() {
+        setThreadName(name().c_str());
+        dropThreadPriority();
+        try
+        {
+            _compile();
+        }
+        catch (...)
+        {
+            m_compileError = std::current_exception();
+        }
+    }));
+}
+
+void Miner::joinCompile(bool _quiet)
+{
+    if (m_compileThread)
+    {
+        m_compileThread->join();
+        m_compileThread.reset();
+    }
+    std::exception_ptr error;
+    std::swap(error, m_compileError);
+    if (error && !_quiet)
+        std::rethrow_exception(error);
+}
+
+bool Miner::epochRetryDue()
+{
+    return (pauseTest(MinerPauseEnum::PauseDueToInsufficientMemory) ||
+               pauseTest(MinerPauseEnum::PauseDueToInitEpochError)) &&
+           std::chrono::steady_clock::now() - m_lastEpochInit > std::chrono::seconds(30);
+}
+
 bool Miner::dropThreadPriority()
 {
 #if defined(__linux__)
@@ -230,7 +279,7 @@ bool Miner::dropThreadPriority()
     // attribute
     return nice(5) != -1;
 #elif defined(WIN32)
-    return SetThreadPriority(m_compileThread->native_handle(), THREAD_PRIORITY_BELOW_NORMAL);
+    return SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #else
     return false;
 #endif

@@ -48,8 +48,8 @@ nember_hive_config() {
 
   # Read-only API on localhost for h-stats.sh; temperatures and fans from the driver.
   args+=(--api-bind "127.0.0.1:-$MINER_API_PORT" --HWMON 1 --nocolor)
-  # Extra options are split on spaces; no shell expansion.
-  read -r -a extra <<< "$CUSTOM_USER_CONFIG"
+  # Extra options are split on spaces and lines; no shell expansion.
+  read -r -d '' -a extra <<< "$CUSTOM_USER_CONFIG" || true
   args+=(${extra[@]+"${extra[@]}"})
 
   printf '%s\n' "${args[@]}" > "$CUSTOM_CONFIG_FILENAME"

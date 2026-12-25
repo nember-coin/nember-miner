@@ -137,7 +137,7 @@ Farm::Farm(std::map<std::string, DeviceDescriptor>& _DevicesCollection,
                 std::string uniqueId;
                 oss << std::setfill('0') << std::setw(2) << std::hex
                     << (unsigned int)nvmlh->nvml_pci_bus_id[i] << ":" << std::setw(2)
-                    << (unsigned int)(nvmlh->nvml_pci_device_id[i] >> 3) << ".0";
+                    << (unsigned int)(nvmlh->nvml_pci_device_id[i]) << ".0";
                 uniqueId = oss.str();
                 map_nvml_handle[uniqueId] = i;
             }
@@ -203,7 +203,10 @@ void Farm::setWork(WorkPackage const& _newWp)
         m_currentEc.lightSize = ethash::get_light_cache_size(_ec.light_cache_num_items);
         m_currentEc.dagNumItems = ethash::calculate_full_dataset_num_items(_newWp.epoch);
         m_currentEc.dagSize = ethash::get_full_dataset_size(m_currentEc.dagNumItems);
-        m_currentEc.lightCache = _ec.light_cache;
+        const uint8_t* cache = reinterpret_cast<const uint8_t*>(_ec.light_cache);
+        auto copy = std::make_shared<std::vector<uint8_t>>(cache, cache + m_currentEc.lightSize);
+        m_currentEc.lightCache = reinterpret_cast<const ethash_hash512*>(copy->data());
+        m_currentEc.lightCacheOwner = copy;
 
         for (auto const& miner : m_miners)
             miner->setEpoch(m_currentEc);
@@ -229,10 +232,11 @@ void Farm::setWork(WorkPackage const& _newWp)
         _startNonce = m_nonce_scrambler;
     }
 
+    WorkPackage wp = m_currentWp;
     for (unsigned int i = 0; i < m_miners.size(); i++)
     {
-        m_currentWp.startNonce = _startNonce + ((uint64_t)i << m_nonce_segment_with);
-        m_miners.at(i)->setWork(m_currentWp);
+        wp.startNonce = _startNonce + ((uint64_t)i << m_nonce_segment_with);
+        m_miners.at(i)->setWork(wp);
     }
 }
 
@@ -245,57 +249,70 @@ bool Farm::start()
     if (m_isMining.load(std::memory_order_relaxed))
         return true;
 
-    Guard l(x_minerWork);
-
-    // Start all subscribed miners if none yet
-    if (!m_miners.size())
+    WorkPackage lastWp;
     {
-        for (auto it = m_DevicesCollection.begin(); it != m_DevicesCollection.end(); it++)
+        Guard l(x_minerWork);
+
+        // Start all subscribed miners if none yet
+        if (!m_miners.size())
         {
-            TelemetryAccountType minerTelemetry;
-#if ETH_ETHASHCUDA
-            if (it->second.subscriptionType == DeviceSubscriptionTypeEnum::Cuda)
+            m_telemetry.miners.clear();
+            for (auto it = m_DevicesCollection.begin(); it != m_DevicesCollection.end(); it++)
             {
-                minerTelemetry.prefix = "cu";
-                m_miners.push_back(std::shared_ptr<Miner>(
-                    new CUDAMiner(m_miners.size(), m_CUSettings, it->second)));
-            }
+                TelemetryAccountType minerTelemetry;
+#if ETH_ETHASHCUDA
+                if (it->second.subscriptionType == DeviceSubscriptionTypeEnum::Cuda)
+                {
+                    minerTelemetry.prefix = "cu";
+                    m_miners.push_back(std::shared_ptr<Miner>(
+                        new CUDAMiner(m_miners.size(), m_CUSettings, it->second)));
+                }
 #endif
 #if ETH_ETHASHCL
 
-            if (it->second.subscriptionType == DeviceSubscriptionTypeEnum::OpenCL)
-            {
-                minerTelemetry.prefix = "cl";
-                m_miners.push_back(std::shared_ptr<Miner>(
-                    new CLMiner(m_miners.size(), m_CLSettings, it->second)));
-            }
+                if (it->second.subscriptionType == DeviceSubscriptionTypeEnum::OpenCL)
+                {
+                    minerTelemetry.prefix = "cl";
+                    m_miners.push_back(std::shared_ptr<Miner>(
+                        new CLMiner(m_miners.size(), m_CLSettings, it->second)));
+                }
 #endif
 #if ETH_ETHASHCPU
 
-            if (it->second.subscriptionType == DeviceSubscriptionTypeEnum::Cpu)
-            {
-                minerTelemetry.prefix = "cp";
-                m_miners.push_back(std::shared_ptr<Miner>(
-                    new CPUMiner(m_miners.size(), m_CPSettings, it->second)));
-            }
+                if (it->second.subscriptionType == DeviceSubscriptionTypeEnum::Cpu)
+                {
+                    minerTelemetry.prefix = "cp";
+                    m_miners.push_back(std::shared_ptr<Miner>(
+                        new CPUMiner(m_miners.size(), m_CPSettings, it->second)));
+                }
 #endif
-            if (minerTelemetry.prefix.empty())
-                continue;
-            m_telemetry.miners.push_back(minerTelemetry);
-            m_miners.back()->startWorking();
+                if (minerTelemetry.prefix.empty())
+                    continue;
+                m_telemetry.miners.push_back(minerTelemetry);
+                m_miners.back()->setEpoch(m_currentEc);
+                if (m_paused.load(std::memory_order_relaxed))
+                    m_miners.back()->pause(MinerPauseEnum::PauseDueToFarmPaused);
+                m_miners.back()->startWorking();
+            }
+
+            // Initialize DAG Load mode
+            Miner::setDagLoadInfo(m_Settings.dagLoadMode, (unsigned int)m_miners.size());
+
+            m_isMining.store(true, std::memory_order_relaxed);
+        }
+        else
+        {
+            for (auto const& miner : m_miners)
+                miner->startWorking();
+            m_isMining.store(true, std::memory_order_relaxed);
         }
 
-        // Initialize DAG Load mode
-        Miner::setDagLoadInfo(m_Settings.dagLoadMode, (unsigned int)m_miners.size());
+        lastWp = m_currentWp;
+    }
 
-        m_isMining.store(true, std::memory_order_relaxed);
-    }
-    else
-    {
-        for (auto const& miner : m_miners)
-            miner->startWorking();
-        m_isMining.store(true, std::memory_order_relaxed);
-    }
+    // After a restart go on with the current job
+    if (lastWp)
+        setWork(lastWp);
 
     return m_isMining.load(std::memory_order_relaxed);
 }
@@ -331,6 +348,7 @@ void Farm::pause()
     // Signal each miner to suspend mining
     Guard l(x_minerWork);
     m_paused.store(true, std::memory_order_relaxed);
+    m_currentWp.header = h256();
     for (auto const& m : m_miners)
         m->pause(MinerPauseEnum::PauseDueToFarmPaused);
 }
@@ -627,10 +645,21 @@ void Farm::collectData(const boost::system::error_code& ec)
             if (m_Settings.tempStop)
             {
                 bool paused = miner->pauseTest(MinerPauseEnum::PauseDueToOverHeating);
-                if (!paused && (tempC >= m_Settings.tempStop))
-                    miner->pause(MinerPauseEnum::PauseDueToOverHeating);
-                if (paused && (tempC <= m_Settings.tempStart))
-                    miner->resume(MinerPauseEnum::PauseDueToOverHeating);
+                if (tempC == 0)
+                {
+                    // No reading, so do not change anything: a hot card must not start again
+                    if (m_noTemperature.insert(minerIdx).second)
+                        cwarn << "GPU " << minerIdx
+                              << ": the temperature cannot be read, so --tstop cannot protect it";
+                }
+                else
+                {
+                    m_noTemperature.erase(minerIdx);
+                    if (!paused && (tempC >= m_Settings.tempStop))
+                        miner->pause(MinerPauseEnum::PauseDueToOverHeating);
+                    if (paused && (tempC <= m_Settings.tempStart))
+                        miner->resume(MinerPauseEnum::PauseDueToOverHeating);
+                }
             }
 
             m_telemetry.miners.at(minerIdx).sensors.tempC = tempC;

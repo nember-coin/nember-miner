@@ -1,5 +1,7 @@
 #pragma once
 
+#include <deque>
+#include <memory>
 #include <regex>
 
 #include <boost/asio.hpp>
@@ -18,7 +20,7 @@ using namespace std::chrono;
 
 using boost::asio::ip::tcp;
 
-class ApiConnection
+class ApiConnection : public std::enable_shared_from_this<ApiConnection>
 {
 public:
 
@@ -45,6 +47,7 @@ private:
         const boost::system::error_code& ec, std::size_t bytes_transferred);
     void sendSocketData(Json::Value const& jReq, bool _disconnect = false);
     void sendSocketData(std::string const& _s, bool _disconnect = false);
+    void sendNext();
     void onSendSocketDataCompleted(const boost::system::error_code& ec, bool _disconnect = false);
 
     Json::Value getMinerStatDetail();
@@ -58,7 +61,7 @@ private:
 
     tcp::socket m_socket;
     boost::asio::io_service::strand& m_io_strand;
-    boost::asio::streambuf m_sendBuffer;
+    std::deque<std::pair<std::string, bool>> m_sendQueue;  // Text, disconnect after it
     boost::asio::streambuf m_recvBuffer;
     Json::StreamWriterBuilder m_jSwBuilder;
 
@@ -85,7 +88,6 @@ private:
 
     int lastSessionId = 0;
 
-    std::thread m_workThread;
     std::atomic<bool> m_readonly = {false};
     std::string m_password = "";
     std::atomic<bool> m_running = {false};

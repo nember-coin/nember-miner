@@ -4,6 +4,9 @@
 
 # Pool Examples for ETH
 
+> Kept from upstream for the address format only. This miner mines Nember, not
+> Ethereum: use `-P stratum+tcp://<your N address>.rig1@pool.nember.org:6364`.
+
 Pool connection definition is issued via `-P` argument which has this syntax:
 
 ```

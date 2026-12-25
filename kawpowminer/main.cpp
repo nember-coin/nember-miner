@@ -91,7 +91,22 @@ public:
             &MinerCLI::cliDisplayInterval_elapsed, this, boost::asio::placeholders::error)));
 
         // Start io_service in it's own thread
-        m_io_thread = std::thread{boost::bind(&boost::asio::io_service::run, &g_io_service)};
+        // It handles the pool, the API and the statistics line, so name it for the log
+        m_io_thread = std::thread{[]() {
+            dev::setThreadName("main");
+            // A mistake in one message must not end the mining
+            while (!g_io_service.stopped())
+            {
+                try
+                {
+                    g_io_service.run();
+                }
+                catch (const std::exception& _ex)
+                {
+                    cwarn << "Internal error, going on : " << _ex.what();
+                }
+            }
+        }};
 
         // Io service is now live and running
         // All components using io_service should post to reference of g_io_service
@@ -250,14 +265,14 @@ public:
 
         app.add_flag("-V,--version", version, "Show program version");
 
-        app.add_option("-v,--verbosity", g_logOptions, "", true)->check(CLI::Range(LOG_NEXT - 1));
+        app.add_option("-v,--verbosity", g_logOptions, "", true)->check(CLI::Range(0, 255));
 
         app.add_option("--farm-recheck", m_PoolSettings.getWorkPollInterval, "", true)->check(CLI::Range(1, 99999));
 
         app.add_option("--farm-retries", m_PoolSettings.connectionMaxRetries, "", true)->check(CLI::Range(0, 99999));
 
         app.add_option("--work-timeout", m_PoolSettings.noWorkTimeout, "", true)
-            ->check(CLI::Range(100000, 1000000));
+            ->check(CLI::Range(180, 1000000));
 
         app.add_option("--response-timeout", m_PoolSettings.noResponseTimeout, "", true)
             ->check(CLI::Range(2, 999));
@@ -316,7 +331,8 @@ public:
 
         app.add_option("--opencl-device,--opencl-devices,--cl-devices", m_CLSettings.devices, "");
 
-        app.add_option("--cl-global-work", m_CLSettings.globalWorkSize, "", true);
+        app.add_option("--cl-global-work", m_CLSettings.globalWorkSizeMultiplier, "", true)
+            ->check(CLI::Range(1, 1048576));
 
         app.add_set("--cl-local-work", m_CLSettings.localWorkSize, {64, 128, 256}, "", true);
 
@@ -705,6 +721,11 @@ public:
                 if (!it->second.clDetected ||
                     it->second.subscriptionType != DeviceSubscriptionTypeEnum::None)
                     continue;
+#if ETH_ETHASHCUDA
+                // With --cu-devices the other NVIDIA cards were left out on purpose
+                if (m_CUSettings.devices.size() && it->second.cuDetected)
+                    continue;
+#endif
                 it->second.subscriptionType = DeviceSubscriptionTypeEnum::OpenCL;
             }
         }
@@ -874,7 +895,7 @@ public:
                     "on. "
                  << endl
                  << "                        Use negative port number for readonly mode" << endl
-                 << "    --api-port          INT [1 .. 65535] Default not set" << endl
+                 << "    --api-port          INT [-65535 .. 65535] Default not set" << endl
                  << "                        Set the API port, the miner should listen on all "
                     "bound"
                  << endl
@@ -919,7 +940,7 @@ public:
                  << endl
                  << "    --cu-grid-size      INT [1 .. 131072] Default = " << m_CUSettings.gridSize << endl
                  << "                        Set the grid size" << endl
-                 << "    --cu-block-size     UINT {32,64,128,256} Default = " << m_CUSettings.blockSize << endl
+                 << "    --cu-block-size     UINT {32,64,128,256,512} Default = " << m_CUSettings.blockSize << endl
                  << "                        Set the block size" << endl
                  << "    --cu-devices        UINT {} Default not set" << endl
                  << "                        Space separated list of device indexes to use" << endl
@@ -927,7 +948,7 @@ public:
                  << "                        If not set all available CUDA devices will be used"
                  << endl
                  << "    --cu-parallel-hash  UINT {1,2,4,8} Default = " << m_CUSettings.parallelHash << endl
-                 << "                        Set the number of parallel hashes per kernel" << endl
+                 << "                        Accepted for old scripts, has no effect" << endl
                  << "    --cu-streams        INT [1 .. 99] Default = " << m_CUSettings.streams << endl
                  << "                        Set the number of streams per GPU" << endl
                  << "    --cu-schedule       TEXT Default = 'sync'" << endl
@@ -987,7 +1008,7 @@ public:
                  << endl
                  << "                        Value expressed in milliseconds" << endl
                  << "                        It has no meaning in stratum mode" << endl
-                 << "    --farm-retries      INT[1 .. 99999] Default = 3" << endl
+                 << "    --farm-retries      INT[0 .. 99999] Default = 3" << endl
                  << "                        Set number of reconnection retries to same pool"
                  << endl
                  << "    --failover-timeout  INT[0 .. ] Default not set" << endl
@@ -996,11 +1017,11 @@ public:
                  << "                        reconnect to the primary (the first) connection."
                  << endl
                  << "                        before switching to a fail-over connection" << endl
-                 << "    --work-timeout      INT[180 .. 99999] Default = 180" << endl
+                 << "    --work-timeout      INT[180 .. 1000000] Default = 900" << endl
                  << "                        If no new work received from pool after this" << endl
                  << "                        amount of time the connection is dropped" << endl
                  << "                        Value expressed in seconds." << endl
-                 << "    --response-timeout  INT[2 .. 999] Default = 2" << endl
+                 << "    --response-timeout  INT[2 .. 999] Default = 10" << endl
                  << "                        If no response from pool to a stratum message " << endl
                  << "                        after this amount of time the connection is dropped"
                  << endl
@@ -1066,6 +1087,7 @@ public:
                  << "                        Set output verbosity level. Use the sum of :" << endl
                  << "                        1   to log stratum json messages" << endl
                  << "                        2   to log found solutions per GPU" << endl
+                 << "                        4   to log every API request" << endl
 #ifdef DEV_BUILD
                  << "                        32  to log socket (dis)connections" << endl
                  << "                        64  to log time for job switches" << endl
@@ -1146,15 +1168,10 @@ public:
                  << endl
                  << "    Example 1: -P getwork://127.0.0.1:8545" << endl
                  << "    Example 2: "
-                    "-P stratums://0x012345678901234567890234567890123.miner1@ethermine.org:5555"
+                    "-P stratum://<your N address>.rig1@pool.nember.org:6364"
                  << endl
                  << "    Example 3: "
-                    "-P stratum://0x012345678901234567890234567890123.miner1@nanopool.org:9999/"
-                    "john.doe%40gmail.com"
-                 << endl
-                 << "    Example 4: "
-                    "-P stratum://0x012345678901234567890234567890123@nanopool.org:9999/miner1/"
-                    "john.doe%40gmail.com"
+                    "-P stratums://<your N address>.rig1@pool.example.org:5555"
                  << endl
                  << endl
                  << "    Please note: if your user or worker or password do contain characters"
@@ -1166,9 +1183,9 @@ public:
                  << endl
                  << "    you need to further escape those backticks with backslash." << endl
                  << endl
-                 << "    Example : -P stratums://\\`account.121\\`.miner1:x@ethermine.org:5555"
+                 << "    Example : -P stratums://\\`account.121\\`.rig1:x@pool.example.org:5555"
                  << endl
-                 << "    Example : -P stratums://account%2e121.miner1:x@ethermine.org:5555" << endl
+                 << "    Example : -P stratums://account%2e121.rig1:x@pool.example.org:5555" << endl
                  << "    (In Windows backslashes are not needed)" << endl
                  << endl
                  << endl
@@ -1395,7 +1412,7 @@ int main(int argc, char** argv)
 
             cli.execute();
             cout << endl << endl;
-            return 0;
+            return g_workerFailed ? 2 : 0;
         }
         catch (std::invalid_argument& ex1)
         {

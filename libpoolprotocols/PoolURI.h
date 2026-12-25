@@ -83,6 +83,12 @@ public:
     bool StratumModeConfirmed() { return m_stratumModeConfirmed; }
     bool IsUnrecoverable() { return m_unrecoverable; }
     void MarkUnrecoverable() { m_unrecoverable = true; }
+    // Try again from the start, including the detection of the stratum flavour
+    void ResetUnrecoverable()
+    {
+        m_unrecoverable = false;
+        SetStratumMode(999, false);
+    }
 
     bool Responds() { return m_responds; }
     void Responds(bool _value) { m_responds = _value; }
@@ -114,9 +120,9 @@ private:
     bool m_responds = false;
 
     UriHostNameType m_hostType = UriHostNameType::Unknown;
-    bool m_isLoopBack;
+    bool m_isLoopBack = false;
 
-    unsigned long m_totalDuration; // Total duration on this connection in minutes
+    unsigned long m_totalDuration = 0; // Total duration on this connection in minutes
 
 };
 }  // namespace dev

@@ -25,7 +25,6 @@ EthStratumClient::EthStratumClient(int worktimeout, int responsetimeout)
     m_io_strand(g_io_service),
     m_socket(nullptr),
     m_workloop_timer(g_io_service),
-    m_response_plea_times(64),
     m_txQueue(64),
     m_resolver(g_io_service),
     m_endpoints()
@@ -145,6 +144,10 @@ void EthStratumClient::connect()
 
 void EthStratumClient::disconnect()
 {
+    // Already disconnected: a second request was still waiting in the queue
+    if (!m_conn)
+        return;
+
     // Prevent unnecessary recursion
     bool ex = false;
     if (!m_disconnecting.compare_exchange_weak(ex, true, memory_order_relaxed))
@@ -153,8 +156,10 @@ void EthStratumClient::disconnect()
     m_connected.store(false, memory_order_relaxed);
 
     // Cancel any outstanding async operation
+    // (the socket can be closed already: none of these calls may throw)
+    boost::system::error_code cec;
     if (m_socket)
-        m_socket->cancel();
+        m_socket->cancel(cec);
 
     if (m_socket && m_socket->is_open())
     {
@@ -170,6 +175,7 @@ void EthStratumClient::disconnect()
                 m_securesocket->async_shutdown(
                     m_io_strand.wrap(boost::bind(&EthStratumClient::onSSLShutdownCompleted, this,
                         boost::asio::placeholders::error)));
+                clear_response_pleas();
                 enqueue_response_plea();
 
 
@@ -179,7 +185,7 @@ void EthStratumClient::disconnect()
             else
             {
                 m_nonsecuresocket->shutdown(boost::asio::ip::tcp::socket::shutdown_both, sec);
-                m_socket->close();
+                m_socket->close(sec);
             }
         }
         catch (std::exception const& _e)
@@ -193,12 +199,15 @@ void EthStratumClient::disconnect()
 
 void EthStratumClient::disconnect_finalize()
 {
+    if (!m_conn)
+        return;
+
     if (m_securesocket && m_securesocket->lowest_layer().is_open())
     {
         // Manage error code if layer is already shut down
         boost::system::error_code ec;
         m_securesocket->lowest_layer().shutdown(boost::asio::ip::tcp::socket::shutdown_both, ec);
-        m_securesocket->lowest_layer().close();
+        m_securesocket->lowest_layer().close(ec);
     }
     m_socket = nullptr;
     m_nonsecuresocket = nullptr;
@@ -337,7 +346,8 @@ void EthStratumClient::workloop_timer_elapsed(const boost::system::error_code& e
     using namespace std::chrono;
 
     // On timer cancelled or nothing to check for then early exit
-    if (ec == boost::asio::error::operation_aborted)
+    // (without a connection the timer has nothing to watch)
+    if (ec == boost::asio::error::operation_aborted || !m_conn)
     {
         return;
     }
@@ -357,11 +367,10 @@ void EthStratumClient::workloop_timer_elapsed(const boost::system::error_code& e
     }
 
 
-    if (m_response_pleas_count.load(std::memory_order_relaxed))
+    if (!m_response_pleas.empty())
     {
         milliseconds response_delay_ms(0);
-        steady_clock::time_point response_plea_time(
-            m_response_plea_older.load(std::memory_order_relaxed));
+        steady_clock::time_point response_plea_time = m_response_pleas.front();
 
         // Check responses while in connection/disconnection phase
         if (isPendingState())
@@ -369,26 +378,24 @@ void EthStratumClient::workloop_timer_elapsed(const boost::system::error_code& e
             response_delay_ms =
                 duration_cast<milliseconds>(steady_clock::now() - response_plea_time);
 
-            if ((m_responsetimeout * 1000) >= response_delay_ms.count())
+            // Closing the socket cancels the outstanding operation, and its handler goes on.
+            // The timer keeps running for the next address.
+            if (m_connecting.load(std::memory_order_relaxed))
             {
-                if (m_connecting.load(std::memory_order_relaxed))
+                if (response_delay_ms.count() >= (m_responsetimeout * 1000) && m_socket &&
+                    m_socket->is_open())
                 {
-                    // The socket is closed so that any outstanding
-                    // asynchronous connection operations are cancelled.
-                    m_socket->close();
-                    return;
+                    boost::system::error_code cec;
+                    m_socket->close(cec);
                 }
-
-                // This is set for SSL disconnection
-                if (m_disconnecting.load(std::memory_order_relaxed) &&
-                    (m_conn->SecLevel() != SecureLevel::NONE))
-                {
-                    if (m_securesocket->lowest_layer().is_open())
-                    {
-                        m_securesocket->lowest_layer().close();
-                        return;
-                    }
-                }
+            }
+            // This is set for SSL disconnection. The pool may be gone, so do not wait long.
+            else if (response_delay_ms.count() >= 2000 &&
+                     m_conn->SecLevel() != SecureLevel::NONE &&
+                     m_securesocket->lowest_layer().is_open())
+            {
+                boost::system::error_code cec;
+                m_securesocket->lowest_layer().close(cec);
             }
         }
 
@@ -398,8 +405,11 @@ void EthStratumClient::workloop_timer_elapsed(const boost::system::error_code& e
             response_delay_ms =
                 duration_cast<milliseconds>(steady_clock::now() - response_plea_time);
 
-            // Delay timeout to a request
-            if (response_delay_ms.count() >= (m_responsetimeout * 1000))
+            // Delay timeout to a request. Pools that do not know a stratum flavour may stay
+            // silent, so the autodetection does not wait for long.
+            const int timeout_s =
+                m_conn->StratumModeConfirmed() ? m_responsetimeout : min(m_responsetimeout, 2);
+            if (response_delay_ms.count() >= (timeout_s * 1000))
             {
                 if (!m_conn->StratumModeConfirmed() && !m_conn->IsUnrecoverable())
                 {
@@ -417,24 +427,24 @@ void EthStratumClient::workloop_timer_elapsed(const boost::system::error_code& e
                 {
                     // Waiting for a response to solution submission
                     cwarn << "No response received in " << m_responsetimeout << " seconds.";
-                    m_endpoints.pop();
                     clear_response_pleas();
                     m_io_service.post(
                         m_io_strand.wrap(boost::bind(&EthStratumClient::disconnect, this)));
                 }
             }
-            // No work timeout
-            else if (m_session &&
-                     (duration_cast<seconds>(steady_clock::now() - m_current_timestamp).count() >
-                         m_worktimeout))
-            {
-                cwarn << "No new work received in " << m_worktimeout << " seconds.";
-                m_endpoints.pop();
-                clear_response_pleas();
-                m_io_service.post(
-                    m_io_strand.wrap(boost::bind(&EthStratumClient::disconnect, this)));
-            }
         }
+    }
+
+    // No work timeout. This does not depend on outstanding replies: a pool that is stuck, or a
+    // connection that died silently, would otherwise keep the card on an old job.
+    if (isConnected() && m_session &&
+        (duration_cast<seconds>(steady_clock::now() - m_current_timestamp).count() >
+            m_worktimeout))
+    {
+        cwarn << "No new work received in " << m_worktimeout << " seconds.";
+        clear_response_pleas();
+        m_current_timestamp = steady_clock::now();
+        m_io_service.post(m_io_strand.wrap(boost::bind(&EthStratumClient::disconnect, this)));
     }
 
     // Resubmit timing operations
@@ -448,6 +458,8 @@ void EthStratumClient::connect_handler(const boost::system::error_code& ec)
     // Set status completion
     m_connecting.store(false, std::memory_order_relaxed);
 
+    if (!m_conn || !m_socket)
+        return;
 
     // Timeout has run before or we got error
     if (ec || !m_socket->is_open())
@@ -460,12 +472,16 @@ void EthStratumClient::connect_handler(const boost::system::error_code& ec)
         // In case of error, in fact, boost does not close the socket
         // If socket is not opened it means we got timed out
         if (m_socket->is_open())
-            m_socket->close();
+        {
+            boost::system::error_code cec;
+            m_socket->close(cec);
+        }
 
         // Discard this endpoint and try the next available.
         // Eventually is start_connect which will check for an
         // empty list.
-        m_endpoints.pop();
+        if (!m_endpoints.empty())
+            m_endpoints.pop();
         m_io_service.post(m_io_strand.wrap(boost::bind(&EthStratumClient::start_connect, this)));
 
         return;
@@ -487,55 +503,83 @@ void EthStratumClient::connect_handler(const boost::system::error_code& ec)
 
     if (m_conn->SecLevel() != SecureLevel::NONE)
     {
-        boost::system::error_code hec;
-        m_securesocket->lowest_layer().set_option(boost::asio::socket_base::keep_alive(true));
-        m_securesocket->lowest_layer().set_option(tcp::no_delay(true));
+        boost::system::error_code oec;
+        m_securesocket->lowest_layer().set_option(boost::asio::socket_base::keep_alive(true), oec);
+        m_securesocket->lowest_layer().set_option(tcp::no_delay(true), oec);
 
         dev::setTlsServerName(m_securesocket->native_handle(), m_conn->Host());
-        m_securesocket->handshake(boost::asio::ssl::stream_base::client, hec);
 
-        if (hec)
-        {
-            cwarn << "SSL/TLS Handshake failed: " << hec.message();
-            if (hec.value() == 337047686)
-            {  // certificate verification failed
-                cwarn << "This can have multiple reasons:";
-                cwarn << "* Root certs are either not installed or not found";
-                cwarn << "* Pool uses a self-signed certificate";
-                cwarn << "* Pool hostname you're connecting to does not match the CN registered "
-                         "for the certificate.";
-                cwarn << "Possible fixes:";
-#ifndef _WIN32
-                cwarn << "* Make sure the file '/etc/ssl/certs/ca-certificates.crt' exists and "
-                         "is accessible";
-                cwarn << "* Export the correct path via 'export "
-                         "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt' to the correct "
-                         "file";
-                cwarn << "  On most systems you can install the 'ca-certificates' package";
-                cwarn << "  You can also get the latest file here: "
-                         "https://curl.haxx.se/docs/caextract.html";
-#endif
-                cwarn << "* Double check hostname in the -P argument.";
-                cwarn << "* Disable certificate verification all-together via environment "
-                         "variable. See nember-miner -H env for info about environment variables";
-                cwarn << "If you do the latter please be advised you might expose yourself to the "
-                         "risk of seeing your shares stolen";
-            }
-
-            // This is a fatal error
-            // No need to try other IPs as the certificate is based on host-name
-            // not ip address. Trying other IPs would end up with the very same error.
-            m_conn->MarkUnrecoverable();
-            m_io_service.post(m_io_strand.wrap(boost::bind(&EthStratumClient::disconnect, this)));
-            return;
-        }
+        // The handshake is part of connecting: the workloop timer closes the socket
+        // if the other side stays silent.
+        m_connecting.store(true, std::memory_order_relaxed);
+        clear_response_pleas();
+        enqueue_response_plea();
+        m_securesocket->async_handshake(boost::asio::ssl::stream_base::client,
+            m_io_strand.wrap(boost::bind(
+                &EthStratumClient::handshake_handler, this, boost::asio::placeholders::error)));
+        return;
     }
-    else
+
+    boost::system::error_code oec;
+    m_nonsecuresocket->set_option(boost::asio::socket_base::keep_alive(true), oec);
+    m_nonsecuresocket->set_option(tcp::no_delay(true), oec);
+    start_login();
+}
+
+void EthStratumClient::handshake_handler(const boost::system::error_code& hec)
+{
+    m_connecting.store(false, std::memory_order_relaxed);
+
+    if (!m_conn || !m_socket)
+        return;
+
+    if (hec || !m_socket->is_open())
     {
-        m_nonsecuresocket->set_option(boost::asio::socket_base::keep_alive(true));
-        m_nonsecuresocket->set_option(tcp::no_delay(true));
+        const bool badCertificate =
+            hec.category() == boost::asio::error::get_ssl_category() &&
+            ERR_GET_REASON(hec.value()) == SSL_R_CERTIFICATE_VERIFY_FAILED;
+        cwarn << "SSL/TLS Handshake failed: "
+              << (m_socket->is_open() ? hec.message() : "Timeout");
+        if (badCertificate)
+        {  // certificate verification failed
+            cwarn << "This can have multiple reasons:";
+            cwarn << "* Root certs are either not installed or not found";
+            cwarn << "* Pool uses a self-signed certificate";
+            cwarn << "* Pool hostname you're connecting to does not match the CN registered "
+                     "for the certificate.";
+            cwarn << "Possible fixes:";
+#ifndef _WIN32
+            cwarn << "* Make sure the file '/etc/ssl/certs/ca-certificates.crt' exists and "
+                     "is accessible";
+            cwarn << "* Export the correct path via 'export "
+                     "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt' to the correct "
+                     "file";
+            cwarn << "  On most systems you can install the 'ca-certificates' package";
+            cwarn << "  You can also get the latest file here: "
+                     "https://curl.haxx.se/docs/caextract.html";
+#endif
+            cwarn << "* Double check hostname in the -P argument.";
+            cwarn << "* Disable certificate verification all-together via environment "
+                     "variable. See nember-miner -H env for info about environment variables";
+            cwarn << "If you do the latter please be advised you might expose yourself to the "
+                     "risk of seeing your shares stolen";
+        }
+
+        // No need to try other IPs as the certificate is based on host-name
+        // not ip address. Trying other IPs would end up with the very same error.
+        // Anything else (a reset, a timeout) can pass by itself.
+        if (badCertificate)
+            m_conn->MarkUnrecoverable();
+        m_conn->Responds(false);
+        m_io_service.post(m_io_strand.wrap(boost::bind(&EthStratumClient::disconnect, this)));
+        return;
     }
 
+    start_login();
+}
+
+void EthStratumClient::start_login()
+{
     // Clean buffer from any previous stale data
     m_sendBuffer.consume(m_sendBuffer.capacity());
     clear_response_pleas();
@@ -698,6 +742,10 @@ bool EthStratumClient::processExtranonce(std::string& enonce)
         // Nothing to do with an empty enonce
         if (enonce.empty()) throw std::invalid_argument("Empty hex value");
 
+        // Ensure we're not exceeding 4 bytes length (see below) before anything else
+        if (enonce.length() > 10)
+            throw std::invalid_argument("Too wide hex value");
+
         // Check is a proper hex format
         if (!std::regex_search(enonce, matches, rgxHex, std::regex_constants::match_default))
             throw std::invalid_argument("Invalid hex value " + enonce);
@@ -772,13 +820,18 @@ void EthStratumClient::processResponse(Json::Value& responseObject)
         (_isNotification && (responseObject["params"].empty() && responseObject["result"].empty())))
     {
         cwarn << "Pool sent an invalid jsonrpc message...";
-        cwarn << "Do not blame kawpowminer for this. Ask pool devs to honor http://www.jsonrpc.org/ "
-                 "specifications ";
         cwarn << "Disconnecting...";
         m_io_service.post(m_io_strand.wrap(boost::bind(&EthStratumClient::disconnect, this)));
         return;
     }
 
+
+    // Without a session only the reply to our first message makes sense (999: see below)
+    if (!m_session && (_isNotification ? _method != "client.get_version" : (_id != 1 && _id != 999)))
+    {
+        cwarn << "Pool sent a message before the login started. Discarding ...";
+        return;
+    }
 
     // Handle awaited responses to OUR requests (calc response times)
     if (!_isNotification)
@@ -1314,10 +1367,9 @@ void EthStratumClient::processResponse(Json::Value& responseObject)
 
         if (_method == "mining.notify" && m_conn->StratumMode() != ETHEREUMSTRATUM2)
         {
-            // Discard jobs if not properly subscribed
-            // or if a job for this transmission has already
-            // been processed
-            if (!isSubscribed() || m_newjobprocessed)
+            // Discard jobs if not properly subscribed. When several jobs arrive
+            // in one transmission the last one is the newest.
+            if (!isSubscribed())
                 return;
 
             /*
@@ -1339,8 +1391,9 @@ void EthStratumClient::processResponse(Json::Value& responseObject)
 
             if (jPrm.isArray() && !jPrm.empty())
             {
-                const string prevJob = m_current.job;
-                m_current.job = jPrm.get(Json::Value::ArrayIndex(0), "").asString();
+                // Filled first and used only when the whole message is valid
+                WorkPackage next = m_current;
+                next.job = jPrm.get(Json::Value::ArrayIndex(0), "").asString();
 
                 if (m_conn->StratumMode() == EthStratumClient::ETHEREUMSTRATUM)
                 {
@@ -1350,17 +1403,18 @@ void EthStratumClient::processResponse(Json::Value& responseObject)
 
                     if (sHeaderHash != "" && sSeedHash != "")
                     {
-                        m_current.seed = h256(sSeedHash);
-                        m_current.header = h256(sHeaderHash);
-                        m_current.boundary = m_session->nextWorkBoundary;
-                        m_current.startNonce = m_session->extraNonce;
-                        m_current.exSizeBytes = m_session->extraNonceSizeBytes;
+                        next.seed = h256(sSeedHash);
+                        next.header = h256(sHeaderHash);
+                        next.boundary = m_session->nextWorkBoundary;
+                        next.startNonce = m_session->extraNonce;
+                        next.exSizeBytes = m_session->extraNonceSizeBytes;
                         m_current_timestamp = std::chrono::steady_clock::now();
-                        m_current.block = strtoul(sBlockHeight.c_str(), nullptr, 0);
+                        next.block = strtoul(sBlockHeight.c_str(), nullptr, 0);
 
                         // This will signal to dispatch the job
                         // at the end of the transmission.
                         m_newjobprocessed = true;
+                        m_current = next;
                     }
                 }
                 else
@@ -1385,28 +1439,33 @@ void EthStratumClient::processResponse(Json::Value& responseObject)
                     */
                     if (iBlockHeight > 0x9660180)
                     {
-                        m_current.job = prevJob;
                         cwarn << "Got mining.notify with an invalid block height. Discarding ...";
                         return;
                     }
 
                     // coinmine.pl fix
                     int l = sShareTarget.length();
-                    if (l < 66)
+                    if (l >= 2 && l < 66)
                         sShareTarget = "0x" + string(66 - l, '0') + sShareTarget.substr(2);
 
-                    m_current.seed = h256(sSeedHash);
-                    m_current.header = h256(sHeaderHash);
-                    m_current.boundary = h256(sShareTarget);
-                    m_current.block_boundary = h256(sBlockTarget);
+                    next.seed = h256(sSeedHash);
+                    next.header = h256(sHeaderHash);
+                    next.boundary = h256(sShareTarget);
+                    if (next.boundary == h256() || next.header == h256())
+                    {
+                        cwarn << "Got mining.notify with an invalid target or header. Discarding ...";
+                        return;
+                    }
+                    next.block_boundary = h256(sBlockTarget);
                     m_current_timestamp = std::chrono::steady_clock::now();
-                    m_current.startNonce = m_session->extraNonce;
-                    m_current.exSizeBytes = m_session->extraNonceSizeBytes;
-                    m_current.block = iBlockHeight;
+                    next.startNonce = m_session->extraNonce;
+                    next.exSizeBytes = m_session->extraNonceSizeBytes;
+                    next.block = iBlockHeight;
 
                     // This will signal to dispatch the job
                     // at the end of the transmission.
                     m_newjobprocessed = true;
+                    m_current = next;
                 }
             }
         }
@@ -1715,8 +1774,15 @@ void EthStratumClient::onRecvSocketDataCompleted(
     // late after clean disconnection. Check status of connection
     // before triggering all stack of calls
 
+    if (!m_conn)
+        return;
+
     if (!ec)
     {
+        // The connection may be closing while this data was already on its way
+        if (!isConnected())
+            return;
+
         // DO NOT DO THIS !!!!!
         // std::istream is(&m_recvBuffer);
         // std::string message;
@@ -1805,7 +1871,7 @@ void EthStratumClient::onRecvSocketDataCompleted(
         }
 
         // There is a new job - dispatch it
-        if (m_newjobprocessed)
+        if (m_newjobprocessed && m_current.boundary != h256())
             if (m_onWorkReceived)
                 m_onWorkReceived(m_current);
 
@@ -1819,9 +1885,8 @@ void EthStratumClient::onRecvSocketDataCompleted(
         {
             if (m_authpending.load(std::memory_order_relaxed))
             {
-                cwarn << "Error while waiting for authorization from pool";
-                cwarn << "Double check your pool credentials.";
-                m_conn->MarkUnrecoverable();
+                cwarn << "The pool closed the connection before it confirmed the login.";
+                cwarn << "If this repeats, check the address and the worker name.";
             }
 
             if ((ec.category() == boost::asio::error::get_ssl_category()) &&
@@ -1932,49 +1997,23 @@ void EthStratumClient::onSSLShutdownCompleted(const boost::system::error_code& e
 
 void EthStratumClient::enqueue_response_plea()
 {
-    using namespace std::chrono;
-    steady_clock::time_point response_plea_time = steady_clock::now();
-    if (m_response_pleas_count++ == 0)
-    {
-        m_response_plea_older.store(
-            response_plea_time.time_since_epoch(), std::memory_order_relaxed);
-    }
-    m_response_plea_times.push(response_plea_time);
+    m_response_pleas.push_back(std::chrono::steady_clock::now());
 }
 
 std::chrono::milliseconds EthStratumClient::dequeue_response_plea()
 {
     using namespace std::chrono;
 
-    steady_clock::time_point response_plea_time(
-        m_response_plea_older.load(std::memory_order_relaxed));
-    milliseconds response_delay_ms =
-        duration_cast<milliseconds>(steady_clock::now() - response_plea_time);
-
-    if (m_response_plea_times.pop(response_plea_time))
-    {
-        m_response_plea_older.store(
-            response_plea_time.time_since_epoch(), std::memory_order_relaxed);
-    }
-    if (m_response_pleas_count.load(std::memory_order_relaxed) > 0)
-    {
-        m_response_pleas_count--;
-        return response_delay_ms;
-    }
-    else
-    {
+    // Pools reply in order, so this reply belongs to the oldest request
+    if (m_response_pleas.empty())
         return milliseconds(0);
-    }
+    milliseconds response_delay_ms =
+        duration_cast<milliseconds>(steady_clock::now() - m_response_pleas.front());
+    m_response_pleas.pop_front();
+    return response_delay_ms;
 }
 
 void EthStratumClient::clear_response_pleas()
 {
-    using namespace std::chrono;
-    steady_clock::time_point response_plea_time;
-    m_response_pleas_count.store(0, std::memory_order_relaxed);
-    while (m_response_plea_times.pop(response_plea_time))
-    {
-    };
-    m_response_plea_older.store(((steady_clock::time_point)steady_clock::now()).time_since_epoch(),
-        std::memory_order_relaxed);
+    m_response_pleas.clear();
 }

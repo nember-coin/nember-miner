@@ -13,9 +13,9 @@ hunter_config(OpenSSL
     SHA1 ac76a8328b88684130bd89ade4ae30e2627fe0ab
 )
 hunter_config(jsoncpp
-    VERSION 1.9.6
-    URL "https://github.com/open-source-parsers/jsoncpp/archive/1.9.6.tar.gz"
-    SHA1 fb695d42da4a60e1d25d0757eff8308827f07240
+    VERSION 1.9.8
+    URL "https://github.com/open-source-parsers/jsoncpp/archive/1.9.8.tar.gz"
+    SHA1 ee5159fcd311aeb13d6d4ef3404dc3d21652e7d7
     CMAKE_ARGS
         JSONCPP_WITH_TESTS=OFF
         JSONCPP_WITH_POST_BUILD_UNITTEST=OFF

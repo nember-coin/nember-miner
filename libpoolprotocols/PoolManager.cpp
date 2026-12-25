@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <chrono>
+#include <random>
 
 #include "PoolManager.h"
 #include "libprogpow/ProgPow.h"
@@ -13,7 +15,8 @@ PoolManager::PoolManager(PoolSettings _settings)
   : m_Settings(std::move(_settings)),
     m_io_strand(g_io_service),
     m_failovertimer(g_io_service),
-    m_submithrtimer(g_io_service)
+    m_submithrtimer(g_io_service),
+    m_reconnecttimer(g_io_service)
 {
     m_this = this;
 
@@ -45,6 +48,7 @@ PoolManager::PoolManager(PoolSettings _settings)
         {
             cnote << string(EthOrange "Solution 0x") + toHex(sol.nonce)
                   << " wasted. Waiting for connection...";
+            Farm::f().accountSolution(sol.midx, SolutionAccountingEnum::Wasted);
         }
 
         return false;
@@ -143,7 +147,7 @@ void PoolManager::setClientHandlers()
             // Suspend mining and submit new connection request
             cnote << "No connection. Suspend mining ...";
             Farm::f().pause();
-            g_io_service.post(m_io_strand.wrap(boost::bind(&PoolManager::rotateConnect, this)));
+            scheduleConnect();
         }
     });
 
@@ -153,40 +157,38 @@ void PoolManager::setClientHandlers()
         if (!wp)
             return;
 
-        int _currentEpoch = m_currentWp.epoch;
-        bool newEpoch = (_currentEpoch == -1);
+        // The connection works
+        m_connectionAttempt = 0;
+        m_failures = 0;
 
-        // In EthereumStratum/2.0.0 epoch number is set in session
-        if (!newEpoch)
+        // Take the epoch from the work package (EthereumStratum/2.0.0 sets it in the session),
+        // else from the block height, else from the seed. The height decides even when the
+        // pool keeps sending the same seed.
+        const int _currentEpoch = m_currentWp.epoch;
+        int epoch = wp.epoch;
+        if (epoch == -1)
         {
-            if (p_client->getConnection()->StratumMode() == 3)
-                newEpoch = (wp.epoch != m_currentWp.epoch);
+            if (wp.block > 0)
+                epoch = wp.block / EPOCH_LENGTH;
+            else if (_currentEpoch != -1 && wp.seed == m_currentWp.seed)
+                epoch = _currentEpoch;
             else
-                newEpoch = (wp.seed != m_currentWp.seed);
+                epoch = ethash::find_epoch_number(ethash::hash256_from_bytes(wp.seed.data()));
+        }
+        if (epoch < 0)
+        {
+            cwarn << "Got a job with an unknown epoch. Discarding ...";
+            return;
         }
 
-        bool newDiff = (wp.boundary != m_currentWp.boundary);
+        const bool newEpoch = (epoch != _currentEpoch);
+        const bool newDiff = (wp.boundary != m_currentWp.boundary);
 
         m_currentWp = wp;
+        m_currentWp.epoch = epoch;
 
         if (newEpoch)
-        {
             m_epochChanges.fetch_add(1, std::memory_order_relaxed);
-
-            // If epoch is valued in workpackage take it
-            if (wp.epoch == -1)
-            {
-                if (m_currentWp.block > 0)
-                    m_currentWp.epoch = m_currentWp.block / EPOCH_LENGTH;
-                else
-                    m_currentWp.epoch = ethash::find_epoch_number(
-                        ethash::hash256_from_bytes(m_currentWp.seed.data()));
-            }
-        }
-        else
-        {
-            m_currentWp.epoch = _currentEpoch;
-        }
 
         if (newDiff || newEpoch)
             showMiningAt();
@@ -224,27 +226,30 @@ void PoolManager::stop()
         m_async_pending.store(true, std::memory_order_relaxed);
         m_stopping.store(true, std::memory_order_relaxed);
 
-        if (p_client && p_client->isConnected())
-        {
-            p_client->disconnect();
-            // Wait for async operations to complete
-            while (m_running.load(std::memory_order_relaxed))
-                this_thread::sleep_for(chrono::milliseconds(500));
-
-            p_client = nullptr;
-        }
-        else
-        {
-            // Stop timing actors
+        // The client and the timers belong to the io thread
+        g_io_service.post(m_io_strand.wrap([this]() {
             m_failovertimer.cancel();
             m_submithrtimer.cancel();
+            m_reconnecttimer.cancel();
+
+            if (p_client && p_client->isConnected())
+            {
+                // onDisconnected stops the miners and ends the wait below
+                p_client->disconnect();
+                return;
+            }
 
             if (Farm::f().isMining())
             {
                 cnote << "Shutting down miners...";
                 Farm::f().stop();
             }
-        }
+            m_running.store(false, std::memory_order_relaxed);
+        }));
+
+        // Wait for async operations to complete
+        while (m_running.load(std::memory_order_relaxed))
+            this_thread::sleep_for(chrono::milliseconds(100));
     }
 }
 
@@ -298,6 +303,7 @@ void PoolManager::setActiveConnectionCommon(unsigned int idx)
         m_connectionSwitches.fetch_add(1, std::memory_order_relaxed);
         m_activeConnectionIdx = idx;
         m_connectionAttempt = 0;
+        m_failures = 0;
         p_client->disconnect();
     }
     else
@@ -327,6 +333,7 @@ void PoolManager::setActiveConnection(std::string& _connstring)
     for (size_t idx = 0; idx < m_Settings.connections.size(); idx++)
         if (boost::iequals(m_Settings.connections[idx]->str(), _connstring))
         {
+            found = true;
             setActiveConnectionCommon(idx);
             break;
         }
@@ -369,23 +376,56 @@ void PoolManager::start()
     g_io_service.post(m_io_strand.wrap(boost::bind(&PoolManager::rotateConnect, this)));
 }
 
+/*
+ * Connects again after a pause, so that a pool that restarts is not flooded.
+ * The pause grows while nothing works. A refused login waits longer when there is no other pool.
+ */
+void PoolManager::scheduleConnect()
+{
+    static const unsigned pauses[] = {1, 2, 5, 10, 20, 30};
+    unsigned seconds = pauses[std::min<size_t>(m_failures++, 5)];
+
+    const bool refused = m_activeConnectionIdx < m_Settings.connections.size() &&
+                         m_Settings.connections.at(m_activeConnectionIdx)->IsUnrecoverable();
+    if (refused && m_Settings.connections.size() == 1)
+        seconds = 60;
+
+    // Up to a quarter more, so that all miners of a pool do not come back at the same moment
+    static std::mt19937 rng{std::random_device{}()};
+    const unsigned ms =
+        seconds * 1000 + std::uniform_int_distribution<unsigned>(0, seconds * 250)(rng);
+
+    if (seconds >= 5)
+        cnote << "Next connection attempt in " << (ms + 500) / 1000 << " seconds";
+
+    m_reconnecttimer.expires_from_now(boost::posix_time::milliseconds(ms));
+    m_reconnecttimer.async_wait(m_io_strand.wrap([this](const boost::system::error_code& ec) {
+        if (!ec)
+            rotateConnect();
+    }));
+}
+
 void PoolManager::rotateConnect()
 {
-    if (p_client && p_client->isConnected())
+    if (m_stopping.load(std::memory_order_relaxed) || (p_client && p_client->isConnected()))
         return;
 
     // Check we're within bounds
     if (m_activeConnectionIdx >= m_Settings.connections.size())
         m_activeConnectionIdx = 0;
 
-    // If this connection is marked Unrecoverable then discard it
-    if (m_Settings.connections.at(m_activeConnectionIdx)->IsUnrecoverable())
+    // The pool refused us: go to the next one, if any. It stays in the list, because the
+    // reason may be temporary, and a miner with one pool must not stop.
+    if (!m_Settings.connections.empty() &&
+        m_Settings.connections.at(m_activeConnectionIdx)->IsUnrecoverable())
     {
-        m_Settings.connections.erase(m_Settings.connections.begin() + m_activeConnectionIdx);
+        m_Settings.connections.at(m_activeConnectionIdx)->ResetUnrecoverable();
         m_connectionAttempt = 0;
-        if (m_activeConnectionIdx >= m_Settings.connections.size())
-            m_activeConnectionIdx = 0;
-        m_connectionSwitches.fetch_add(1, std::memory_order_relaxed);
+        if (m_Settings.connections.size() > 1)
+        {
+            m_activeConnectionIdx = (m_activeConnectionIdx + 1) % m_Settings.connections.size();
+            m_connectionSwitches.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     else if (m_connectionAttempt >= m_Settings.connectionMaxRetries)
     {
@@ -481,6 +521,7 @@ void PoolManager::failovertimer_elapsed(const boost::system::error_code& ec)
             {
                 m_activeConnectionIdx = 0;
                 m_connectionAttempt = 0;
+                m_failures = 0;
                 m_connectionSwitches.fetch_add(1, std::memory_order_relaxed);
                 cnote << "Failover timeout reached, retrying connection to primary pool";
                 p_client->disconnect();

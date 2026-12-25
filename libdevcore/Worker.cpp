@@ -28,6 +28,8 @@
 using namespace std;
 using namespace dev;
 
+std::atomic<bool> g_workerFailed{false};
+
 void Worker::startWorking()
 {
     //	cnote << "startWorking for thread" << m_name;
@@ -42,36 +44,53 @@ void Worker::startWorking()
         m_state = WorkerState::Starting;
         m_work.reset(new thread([&]() {
             setThreadName(m_name.c_str());
-            //			cnote << "Thread begins";
+            unsigned failures = 0;
             while (m_state != WorkerState::Killing)
             {
                 WorkerState ex = WorkerState::Starting;
-                bool ok = m_state.compare_exchange_weak(
-                    ex, WorkerState::Started, std::memory_order_relaxed);
-                //				cnote << "Trying to set Started: Thread was" << (unsigned)ex << "; "
-                //<< ok;
-                (void)ok;
+                m_state.compare_exchange_strong(ex, WorkerState::Started);
 
+                bool failed = false;
+                const auto started = chrono::steady_clock::now();
                 try
                 {
                     workLoop();
                 }
                 catch (std::exception const& _e)
                 {
-                    clog(WarnChannel) << "Exception thrown in Worker thread: " << _e.what();
-                    if (g_exitOnError)
+                    failed = true;
+                    clog(WarnChannel) << "Mining stopped on this device: " << _e.what();
+                }
+
+                // A driver restart or an unstable overclock can pass, so try again after a
+                // pause instead of leaving the device idle until someone notices.
+                if (failed && m_state == WorkerState::Started)
+                {
+                    if (chrono::steady_clock::now() - started > chrono::minutes(10))
+                        failures = 0;
+                    failures++;
+                    if (g_exitOnError || (failures > 3 && exitWhenBroken()))
                     {
-                        clog(WarnChannel) << "Terminating due to --exit";
+                        clog(WarnChannel) << (g_exitOnError ? "Terminating due to --exit" :
+                                                              "The device does not recover. "
+                                                              "Terminating, please restart.");
+                        g_workerFailed = true;
                         raise(SIGTERM);
+                    }
+                    else
+                    {
+                        const auto pause = chrono::seconds(failures > 3 ? 300 : 10 * failures);
+                        clog(WarnChannel) << "Trying again in " << pause.count() << " seconds";
+                        const auto until = chrono::steady_clock::now() + pause;
+                        while (m_state == WorkerState::Started &&
+                               chrono::steady_clock::now() < until)
+                            this_thread::sleep_for(chrono::milliseconds(100));
+                        if (m_state == WorkerState::Started)
+                            continue;
                     }
                 }
 
-                // ex = WorkerState::Stopping;
-                // m_state.compare_exchange_weak(ex, WorkerState::Stopped,
-                // std::memory_order_relaxed));
-
                 ex = m_state.exchange(WorkerState::Stopped);
-                //				cnote << "State: Stopped: Thread was" << (unsigned)ex;
                 if (ex == WorkerState::Killing || ex == WorkerState::Starting)
                     m_state.exchange(ex);
 
