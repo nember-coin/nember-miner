@@ -163,10 +163,10 @@ jobs:
         boost-smart-ptr boost-throw-exception boost-container-hash
       # jsoncpp, OpenSSL and the Khronos OpenCL SDK come from a newer vcpkg: the
       # 2024 one needs an MSYS2 pkgconf package that is no longer on the mirrors.
-      # Pinned to vcpkg master commit d7174ea (2026-12-02, "[openssl] Switch back
-      # from EOL 3.6 to LTS 3.5 series"): OpenSSL 3.5.10 LTS and jsoncpp 1.9.6,
+      # Pinned to vcpkg master commit 3687370 ("[jsoncpp] update to 1.9.8"):
+      # OpenSSL 3.5.10 LTS and jsoncpp 1.9.8,
       # the same versions as the Linux build. No release tag has 3.5.10 yet.
-      VCPKG_LIBS_REF: d7174ea7ca8398c3aa270ce7d8e48470913fd71b
+      VCPKG_LIBS_REF: 3687370b4936bd56df2dcb81a710b888ba507c6c
       VCPKG_LIBS_PACKAGES: jsoncpp openssl opencl
       VCPKG_TRIPLET: x64-windows-static
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-binary-cache

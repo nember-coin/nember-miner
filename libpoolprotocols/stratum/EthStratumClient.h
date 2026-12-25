@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <iostream>
 
 #include <boost/array.hpp>
@@ -93,6 +94,8 @@ private:
         const boost::system::error_code& ec, boost::asio::ip::tcp::resolver::iterator i);
     void start_connect();
     void connect_handler(const boost::system::error_code& ec);
+    void handshake_handler(const boost::system::error_code& hec);
+    void start_login();
     void workloop_timer_elapsed(const boost::system::error_code& ec);
 
     void processResponse(Json::Value& responseObject);
@@ -141,9 +144,8 @@ private:
 
     boost::asio::deadline_timer m_workloop_timer;
 
-    std::atomic<int> m_response_pleas_count = {0};
-    std::atomic<std::chrono::steady_clock::duration> m_response_plea_older;
-    boost::lockfree::queue<std::chrono::steady_clock::time_point> m_response_plea_times;
+    // When the requests without a reply were sent, oldest first (used on the io thread only)
+    std::deque<std::chrono::steady_clock::time_point> m_response_pleas;
 
     std::atomic<bool> m_txPending = {false};
     boost::lockfree::queue<std::string*> m_txQueue;

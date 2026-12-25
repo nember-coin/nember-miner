@@ -52,8 +52,9 @@ const char* NoteChannel::name()
 
 LogOutputStreamBase::LogOutputStreamBase(char const* _id)
 {
-    static std::locale logLocl = std::locale("");
-        m_sstr.imbue(logLocl);
+        // The same numbers everywhere (no "6,364" for port 6364), and no crash on
+        // a system without the language named in LANG
+        m_sstr.imbue(std::locale::classic());
         if (g_logSyslog)
             m_sstr << std::left << std::setw(8) << getThreadName() << " " EthReset;
         else
@@ -67,16 +68,9 @@ LogOutputStreamBase::LogOutputStreamBase(char const* _id)
         }
 }
 
-/// Associate a name with each thread for nice logging.
-struct ThreadLocalLogName
-{
-    ThreadLocalLogName(char const* _name) { name = _name; }
-    thread_local static char const* name;
-};
-
-thread_local char const* ThreadLocalLogName::name;
-
-ThreadLocalLogName g_logThreadName("main");
+/// Name of each thread for the log. The text is stored, not a pointer to it: callers pass
+/// temporary strings. Threads that never set a name belong to the program itself.
+static thread_local std::string t_logThreadName = "main";
 
 string dev::getThreadName()
 {
@@ -86,18 +80,19 @@ string dev::getThreadName()
     buffer[127] = 0;
     return buffer;
 #else
-    return ThreadLocalLogName::name ? ThreadLocalLogName::name : "<unknown>";
+    return t_logThreadName;
 #endif
 }
 
 void dev::setThreadName(char const* _n)
 {
 #if defined(__linux__)
-    pthread_setname_np(pthread_self(), _n);
+    // Linux refuses names over 15 characters
+    pthread_setname_np(pthread_self(), std::string(_n ? _n : "").substr(0, 15).c_str());
 #elif defined(__APPLE__)
     pthread_setname_np(_n);
 #else
-    ThreadLocalLogName::name = _n;
+    t_logThreadName = _n ? _n : "";
 #endif
 }
 

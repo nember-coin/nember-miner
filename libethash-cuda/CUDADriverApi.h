@@ -27,6 +27,7 @@ struct CUDADriverApi
     decltype(&::cuDevicePrimaryCtxRetain) cuDevicePrimaryCtxRetain = nullptr;
     decltype(&::cuCtxSetCurrent) cuCtxSetCurrent = nullptr;
     decltype(&::cuModuleLoadDataEx) cuModuleLoadDataEx = nullptr;
+    decltype(&::cuModuleUnload) cuModuleUnload = nullptr;
     decltype(&::cuModuleGetFunction) cuModuleGetFunction = nullptr;
     decltype(&::cuLaunchKernel) cuLaunchKernel = nullptr;
 };

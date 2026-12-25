@@ -53,6 +53,7 @@ void loadAll()
     NEMBER_LOAD_CU(cuDevicePrimaryCtxRetain);
     NEMBER_LOAD_CU(cuCtxSetCurrent);
     NEMBER_LOAD_CU(cuModuleLoadDataEx);
+    NEMBER_LOAD_CU(cuModuleUnload);
     NEMBER_LOAD_CU(cuModuleGetFunction);
     NEMBER_LOAD_CU(cuLaunchKernel);
 }

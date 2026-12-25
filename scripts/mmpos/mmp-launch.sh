@@ -18,10 +18,12 @@ port=
 extra=()
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --coin | --password) shift 2 ;;
-    --pool) pool=$2; shift 2 ;;
-    --user) user=$2; shift 2 ;;
-    --api-port) port=$2; shift 2 ;;
+    # The value can be missing (an empty password): never shift more than there is,
+    # and do not take the next option for it.
+    --coin | --password) shift; [[ $# -gt 0 && $1 != --* ]] && shift ;;
+    --pool) pool=${2-}; shift; [[ $# -gt 0 ]] && shift ;;
+    --user) user=${2-}; shift; [[ $# -gt 0 ]] && shift ;;
+    --api-port) port=${2-}; shift; [[ $# -gt 0 ]] && shift ;;
     tcp | tls) proto=$1; shift ;;
     *) extra+=("$1"); shift ;;
   esac

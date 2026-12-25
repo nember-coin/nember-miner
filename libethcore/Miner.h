@@ -17,6 +17,10 @@
 
 #pragma once
 
+#include <exception>
+#include <functional>
+#include <memory>
+
 #include <bitset>
 #include <chrono>
 #include <functional>
@@ -152,7 +156,7 @@ struct HwSensorsType
     {
         string _ret = to_string(tempC) + "C " + to_string(fanP) + "%";
         if (powerW)
-            _ret.append(boost::str(boost::format("%f") % powerW));
+            _ret.append(boost::str(boost::format(" %.0fW") % powerW));
         return _ret;
     };
 };
@@ -172,11 +176,11 @@ struct DeviceDescriptor
     DeviceSubscriptionTypeEnum subscriptionType = DeviceSubscriptionTypeEnum::None;
 
     string uniqueId;     // For GPUs this is the PCI ID
-    size_t totalMemory;  // Total memory available on device
-    size_t freeMemory;   // Free memory available on device
+    size_t totalMemory = 0;  // Total memory available on device
+    size_t freeMemory = 0;   // Free memory available on device
     string name;         // Device Name
 
-    bool clDetected;  // For OpenCL detected devices
+    bool clDetected = false;  // For OpenCL detected devices
     string clName;
     unsigned int clPlatformId;
     string clPlatformName;
@@ -197,7 +201,7 @@ struct DeviceDescriptor
     unsigned int clNvComputeMajor;
     unsigned int clNvComputeMinor;
 
-    bool cuDetected;  // For CUDA detected devices
+    bool cuDetected = false;  // For CUDA detected devices
     string cuName;
     unsigned int cuDeviceOrdinal;
     unsigned int cuDeviceIndex;
@@ -465,6 +469,23 @@ protected:
 
     bool dropThreadPriority();
 
+    bool exitWhenBroken() const override { return s_minersCount <= 1; }
+
+    /**
+     * @brief Compiles the kernel of m_nextProgpowPeriod in its own thread.
+     */
+    void startCompile(std::function<void()> _compile);
+
+    /**
+     * @brief Waits for the compile thread. Throws what went wrong there, unless _quiet.
+     */
+    void joinCompile(bool _quiet = false);
+
+    /**
+     * @brief True every 30 s while the device waits for memory or for a failed DAG.
+     */
+    bool epochRetryDue();
+
     static unsigned s_minersCount;   // Total Number of Miners
     static unsigned s_dagLoadMode;   // Way dag should be loaded
     static unsigned s_dagLoadIndex;  // In case of serialized load of dag this is the index of miner
@@ -485,7 +506,9 @@ protected:
     boost::condition_variable m_new_work_signal;
     boost::condition_variable m_dag_loaded_signal;
     uint64_t m_nextProgpowPeriod = 0;
-    boost::thread* m_compileThread = nullptr;
+    std::unique_ptr<boost::thread> m_compileThread;
+    std::exception_ptr m_compileError;
+    std::chrono::steady_clock::time_point m_lastEpochInit = std::chrono::steady_clock::now();
 
 private:
     bitset<MinerPauseEnum::Pause_MAX> m_pauseFlags;

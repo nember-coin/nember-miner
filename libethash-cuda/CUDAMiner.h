@@ -53,13 +53,21 @@ private:
     atomic<bool> m_new_work = {false};
 
     void workLoop() override;
+    void mine();
+    void releaseDevice();
 
     uint8_t m_kernelCompIx = 0;
     uint8_t m_kernelExecIx = 1;
-    CUfunction m_kernel[2];
+    CUfunction m_kernel[2] = {nullptr, nullptr};
+    CUmodule m_module[2] = {nullptr, nullptr};
     std::vector<volatile Search_results*> m_search_buf;
     std::vector<cudaStream_t> m_streams;
     uint64_t m_current_target = 0;
+
+    // Where the last search ended, to go on there when the same job comes again
+    h256 m_searchedHeader;
+    uint64_t m_searchedStart = 0;
+    uint64_t m_nextNonce = 0;
 
     CUSettings m_settings;
 
@@ -69,11 +77,11 @@ private:
     uint64_t m_allocated_memory_dag = 0; // dag_size is a uint64_t in EpochContext struct
     size_t m_allocated_memory_light_cache = 0;
 
-    void compileKernel(uint64_t prog_seed, uint64_t dag_words, CUfunction& kernel);
+    void compileKernel(uint64_t prog_seed, uint64_t dag_words, unsigned slot);
     void asyncCompile();
 
-    CUcontext m_context;
-    CUdevice m_device;
+    CUcontext m_context = nullptr;
+    CUdevice m_device = 0;
 
     hash64_t* m_device_dag = nullptr;
     hash64_t* m_device_light = nullptr;

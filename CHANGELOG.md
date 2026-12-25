@@ -8,6 +8,43 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## nember-miner 1.2.9
+
+### Fixed
+
+- NVIDIA: after a gap in the work (a pause, a lost pool connection, several
+  blocks in a row) the card could go on with the kernel of the wrong period.
+  All its shares were then wrong until the next gap.
+- NVIDIA: when the pool sent the same job with a new target, the card searched
+  the same nonces again. AMD: the new target was not used until the next job.
+- NVIDIA: old kernels stayed in memory (about 480 a day).
+- A card that fails is started again after a pause. If it is the only card and
+  keeps failing, the miner ends with exit code 2, so scripts can restart it.
+- A card without enough free memory tries again every 30 seconds, and with
+  several cards each one is asked for its own memory.
+- After a pause for heat or by the API mining goes on at once, not at the next
+  job. A card whose temperature cannot be read is not started again.
+- Pools: stricter handling of what a pool sends, and of connections that break
+  or stay silent. The miner keeps running and tries again after 1, 2, 5, 10, 20
+  and then every 30 seconds.
+- An address without a scheme or a port is reported at the start.
+- API: a request sent in pieces is answered, a used port is reported, and the
+  read-only mode and the password apply everywhere.
+- `--work-timeout` takes the values its help names, `--cl-global-work` works
+  again, `--cu-devices` no longer starts the other NVIDIA cards with OpenCL.
+- Log: thread names on Windows instead of `<unknown>`; API requests that only
+  read are logged with `-v 4`; the power is shown as ` 130W`.
+- mmpOS: an empty password no longer hangs the start script. HiveOS: extra
+  options may be on several lines. Windows: the folder name may contain `!`.
+
+This release also contains security fixes; details follow later, as described in
+`SECURITY.md`.
+
+### Changed
+
+- jsoncpp 1.9.8 (was 1.9.6).
+- `--response-timeout` is 10 seconds by default and `--work-timeout` 900.
+
 ## 0.16.1rc0
 
 ### Fixed

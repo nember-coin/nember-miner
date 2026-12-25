@@ -60,6 +60,8 @@ protected:
 private:
     
     void workLoop() override;
+    void mine();
+    void releaseDevice();
     void compileKernel(uint64_t prog_seed, cl::Program& program, cl::Kernel& searchKernel);
     void asyncCompile();
 

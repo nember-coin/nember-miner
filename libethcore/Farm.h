@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <set>
+
 #include <atomic>
 #include <list>
 #include <thread>
@@ -285,6 +287,7 @@ private:
     boost::asio::io_service::strand m_io_strand;
     boost::asio::deadline_timer m_collectTimer;
     static const int m_collectInterval = 5000;
+    std::set<int> m_noTemperature;  // GPUs already reported as having no temperature
 
     string m_pool_addresses;
 

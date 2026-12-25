@@ -77,7 +77,10 @@ void EthGetworkClient::disconnect()
 {
     // Release session
     m_connected.store(false, memory_order_relaxed);
-    m_conn->addDuration(m_session->duration());
+    if (!m_conn)
+        return;
+    if (m_session)
+        m_conn->addDuration(m_session->duration());
     m_session = nullptr;
 
     m_connecting.store(false, std::memory_order_relaxed);
@@ -221,8 +224,9 @@ void EthGetworkClient::handle_read(
     if (!ec)
     {
         // Close socket
+        boost::system::error_code cec;
         if (m_socket.is_open())
-            m_socket.close();
+            m_socket.close(cec);
 
         // Get the whole message
         std::string rx_message(

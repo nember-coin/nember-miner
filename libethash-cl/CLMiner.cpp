@@ -289,10 +289,43 @@ struct SearchResults
 
 void CLMiner::workLoop()
 {
+    // Whatever ends the loop, the compile thread must be done and the buffers
+    // free before this returns: the next try starts from nothing.
+    try
+    {
+        mine();
+    }
+    catch (cl::Error const& _e)
+    {
+        releaseDevice();
+        throw std::runtime_error(ethCLErrorHelper("OpenCL Error", _e));
+    }
+    catch (...)
+    {
+        releaseDevice();
+        throw;
+    }
+    releaseDevice();
+}
+
+void CLMiner::releaseDevice()
+{
+    m_kickEnabled.store(false, std::memory_order_relaxed);
+    joinCompile(true);
+    m_nextProgpowPeriod = 0;
+    delete m_dag;
+    m_dag = nullptr;
+    delete m_light;
+    m_light = nullptr;
+}
+
+void CLMiner::mine()
+{
     // Memory for zero-ing buffers. Cannot be static or const because crashes on macOS.
     static uint32_t zerox3[3] = {0, 0, 0};
 
     uint64_t startNonce = 0;
+    uint64_t baseNonce = 0;  // Start of the range the pool or the farm gave for this job
 
     // The work package currently processed by GPU.
     WorkPackage current;
@@ -301,9 +334,8 @@ void CLMiner::workLoop()
     int old_epoch = -1;
 
     if (!initDevice())
-        return;
+        throw std::runtime_error("the device could not be started");
 
-    try
     {
         // Read results.
         SearchResults results;
@@ -334,6 +366,11 @@ void CLMiner::workLoop()
             const WorkPackage next = work();
             if (!next)
             {
+                if (epochRetryDue())
+                {
+                    initEpoch();
+                    continue;
+                }
                 boost::system_time const timeout =
                     boost::get_system_time() + boost::posix_time::seconds(3);
                 boost::mutex::scoped_lock l(x_work);
@@ -341,44 +378,42 @@ void CLMiner::workLoop()
                 continue;
             }
 
-            if (current.header != next.header)
+            if (current.header != next.header || baseNonce != next.startNonce)
             {
                 uint64_t period_seed = next.block / PROGPOW_PERIOD;
                 if (m_nextProgpowPeriod == 0)
                 {
                     m_nextProgpowPeriod = period_seed;
-                    // g_io_service.post(
-                    //    m_progpow_io_strand.wrap(boost::bind(&CLMiner::asyncCompile, this)));
-                    // Use thread, don't want to block the io service
-                    m_compileThread = new boost::thread(boost::bind(&CLMiner::asyncCompile, this));
+                    startCompile([this]() { asyncCompile(); });
                 }
 
                 if (old_period_seed != period_seed)
                 {
-                    m_compileThread->join();
+                    joinCompile();
                     // sanity check the next kernel
                     if (period_seed != m_nextProgpowPeriod)
                     {
                         // This shouldn't happen!!! Try to recover
                         m_nextProgpowPeriod = period_seed;
-                        m_compileThread =
-                            new boost::thread(boost::bind(&CLMiner::asyncCompile, this));
-                        m_compileThread->join();
+                        startCompile([this]() { asyncCompile(); });
+                        joinCompile();
                     }
                     m_program = m_nextProgram;
                     m_searchKernel = m_nextSearchKernel;
                     old_period_seed = period_seed;
                     m_nextProgpowPeriod = period_seed + 1;
                     cllog << "Loaded period " << period_seed << " progpow kernel";
-                    // g_io_service.post(
-                    //    m_progpow_io_strand.wrap(boost::bind(&CLMiner::asyncCompile, this)));
-                    m_compileThread = new boost::thread(boost::bind(&CLMiner::asyncCompile, this));
+                    startCompile([this]() { asyncCompile(); });
                     continue;
                 }
                 if (old_epoch != next.epoch)
                 {
                     if (!initEpoch())
-                        break;  // This will simply exit the thread
+                    {
+                        if (shouldStop())
+                            break;
+                        throw std::runtime_error("the DAG could not be created");
+                    }
                     old_epoch = next.epoch;
                     continue;
                 }
@@ -387,7 +422,7 @@ void CLMiner::workLoop()
                 const uint64_t target = (uint64_t)(u64)((u256)next.get_boundary() >> 192);
                 assert(target > 0);
 
-                startNonce = next.startNonce;
+                startNonce = baseNonce = next.startNonce;
 
                 // Update header constant buffer.
                 m_queue.enqueueWriteBuffer(m_header, CL_FALSE, 0, 32, next.header.data());
@@ -405,6 +440,12 @@ void CLMiner::workLoop()
                                  .count()
                           << " us.";
 #endif
+            }
+
+            else if (current.get_boundary() != next.get_boundary())
+            {
+                // The same job with a new share target
+                m_searchKernel.setArg(4, (uint64_t)(u64)((u256)next.get_boundary() >> 192));
             }
 
             // Run the kernel.
@@ -478,11 +519,6 @@ void CLMiner::workLoop()
 
         m_queue.finish();
         m_abortqueue.finish();
-    }
-    catch (cl::Error const& _e)
-    {
-        string _what = ethCLErrorHelper("OpenCL Error", _e);
-        throw std::runtime_error(_what);
     }
 }
 
@@ -750,6 +786,7 @@ bool CLMiner::initDevice()
     s << " Memory : " << dev::getFormattedMemory((double)m_deviceDescriptor.totalMemory);
     cllog << s.str();
 
+    m_settings.globalWorkSize = m_settings.localWorkSize * m_settings.globalWorkSizeMultiplier;
     if ((m_deviceDescriptor.clPlatformType == ClPlatformTypeEnum::Amd) &&
         (m_deviceDescriptor.clMaxComputeUnits != 36))
     {
@@ -889,16 +926,16 @@ bool CLMiner::initEpoch_internal()
         {
             cllog << "Creating light cache buffer, size: "
                   << dev::getFormattedMemory((double)m_epochContext.lightSize);
-            if (m_light)
-                delete m_light;
+            delete m_light;
+            m_light = nullptr;
             m_light = new cl::Buffer(m_context, CL_MEM_READ_ONLY, m_epochContext.lightSize);
             cllog << "Creating DAG buffer, size: "
                   << dev::getFormattedMemory((double)m_epochContext.dagSize)
                   << ", free: "
                   << dev::getFormattedMemory(
                          (double)(m_deviceDescriptor.totalMemory - RequiredMemory));
-            if (m_dag)
-                delete m_dag;
+            delete m_dag;
+            m_dag = nullptr;
             m_dag = new cl::Buffer(m_context, CL_MEM_READ_ONLY, m_epochContext.dagSize);
             cllog << "Loading kernels";
 
@@ -960,14 +997,7 @@ bool CLMiner::initEpoch_internal()
 
 void CLMiner::asyncCompile()
 {
-    auto saveName = getThreadName();
-    setThreadName(name().c_str());
-    if (!dropThreadPriority())
-        cllog << "Unable to lower compiler priority.";
-
     compileKernel(m_nextProgpowPeriod, m_nextProgram, m_nextSearchKernel);
-
-    setThreadName(saveName.c_str());
 }
 
 void CLMiner::compileKernel(uint64_t period_seed, cl::Program& program, cl::Kernel& searchKernel)
@@ -1040,8 +1070,7 @@ void CLMiner::compileKernel(uint64_t period_seed, cl::Program& program, cl::Kern
         cwarn << "OpenCL kernel build log:\n"
               << program.getBuildInfo<CL_PROGRAM_BUILD_LOG>(m_device);
         cwarn << "OpenCL kernel build error (" << buildErr.err() << "):\n" << buildErr.what();
-        pause(MinerPauseEnum::PauseDueToInitEpochError);
-        return;
+        throw std::runtime_error("the OpenCL kernel could not be built");
     }
     searchKernel = cl::Kernel(program, "ethash_search");
 

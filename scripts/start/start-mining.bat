@@ -1,12 +1,14 @@
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+rem The folder is read before ! gets its special meaning, so its name may have one.
+setlocal EnableExtensions DisableDelayedExpansion
+cd /d "%~dp0"
+setlocal EnableDelayedExpansion
 rem Nember: start mining with your own address.
 rem The first run asks for your address and pool and saves them in
 rem nember-miner.conf next to this file. Later runs start right away.
 rem GPU load below 100% runs the card part of the time: less heat and noise.
 rem Run "start-mining.bat setup" to change the saved values.
 
-cd /d "%~dp0"
 title Nember miner
 set "CONF=nember-miner.conf"
 set "ADDRESS="
@@ -104,7 +106,7 @@ echo.
 echo  Saved to %CONF%.
 
 :run
-if not exist "%~dp0nember-miner.exe" (
+if not exist "nember-miner.exe" (
   echo  nember-miner.exe was not found next to this file.
   echo  Keep start-mining.bat in the same folder as the miner.
   pause
@@ -126,7 +128,7 @@ rem AMD drivers may refuse the 2.5 GB DAG in one buffer without these; NVIDIA ig
 set "GPU_MAX_ALLOC_PERCENT=100"
 set "GPU_SINGLE_ALLOC_PERCENT=100"
 set "GPU_FORCE_64BIT_PTR=1"
-"%~dp0nember-miner.exe" -P stratum+tcp://!LOGIN!@!POOL! !EXTRA!
+.\nember-miner.exe -P stratum+tcp://!LOGIN!@!POOL! !EXTRA!
 echo.
 echo  The miner stopped. To change the address, pool or GPU load, run: start-mining.bat setup
 pause

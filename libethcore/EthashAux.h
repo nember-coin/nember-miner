@@ -17,6 +17,10 @@
 
 #pragma once
 
+#include <cstdint>
+#include <memory>
+#include <vector>
+
 #include <libdevcore/Common.h>
 #include <libdevcore/Exceptions.h>
 #include <libdevcore/Worker.h>
@@ -42,12 +46,14 @@ public:
 
 struct EpochContext
 {
-    int epochNumber;
-    int lightNumItems;
-    size_t lightSize;
-    const ethash_hash512* lightCache;
-    int dagNumItems;
-    uint64_t dagSize;
+    int epochNumber = -1;
+    int lightNumItems = 0;
+    size_t lightSize = 0;
+    const ethash_hash512* lightCache = nullptr;
+    int dagNumItems = 0;
+    uint64_t dagSize = 0;
+    // Keeps lightCache alive: ethash replaces its own copy when another epoch is evaluated
+    std::shared_ptr<const std::vector<uint8_t>> lightCacheOwner;
 };
 
 struct WorkPackage
