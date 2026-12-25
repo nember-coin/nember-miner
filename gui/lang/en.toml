@@ -79,6 +79,7 @@ heat_note = "The card got too hot {count}× since Start and mining paused until 
 temp_tip = "Card temperature. At {stop} °C mining pauses by itself and continues at {resume} °C."
 hint_no_net = "The pool cannot be reached. Check the internet connection and the pool address."
 hint_auth = "The pool refused the address. Use a main network address that starts with N."
+hint_wrong_results = "The card's results are wrong, so the pool gets nothing, although the speed looks normal. Stop mining and start it again. If this comes back, remove any overclocking of the card."
 hint_missing_exe = "nember-miner.exe is missing from this folder. An antivirus program may have removed it."
 hint_start_failed = "Could not start the miner: {error}"
 hint_open_faq = "Open the FAQ"

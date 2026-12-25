@@ -79,6 +79,7 @@ heat_note = "La tarjeta se calentó demasiado {count}× desde que empezó y la m
 temp_tip = "Temperatura de la tarjeta. A {stop} °C la minería se pausa sola y continúa a {resume} °C."
 hint_no_net = "No se puede conectar con el pool. Revisa la conexión a internet y la dirección del pool."
 hint_auth = "El pool rechazó la dirección. Usa una dirección de la red principal que empiece por N."
+hint_wrong_results = "Los resultados de la tarjeta son incorrectos, así que el pool no recibe nada, aunque la velocidad parece normal. Detén la minería y vuelve a iniciarla. Si se repite, quita el overclocking de la tarjeta."
 hint_missing_exe = "Falta nember-miner.exe en esta carpeta. Puede que un antivirus lo haya eliminado."
 hint_start_failed = "No se pudo iniciar el minero: {error}"
 hint_open_faq = "Abrir preguntas frecuentes"

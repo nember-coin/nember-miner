@@ -79,6 +79,7 @@ heat_note = "Od startu karta {count}× była za gorąca i kopanie wstrzymywało 
 temp_tip = "Temperatura karty. Przy {stop} °C kopanie zatrzymuje się samo i wznawia przy {resume} °C."
 hint_no_net = "Brak połączenia z poolem. Sprawdź internet i adres poola."
 hint_auth = "Pool odrzucił adres. Użyj adresu sieci głównej, który zaczyna się od N."
+hint_wrong_results = "Wyniki karty są błędne, więc pool nic nie otrzymuje, choć prędkość wygląda normalnie. Zatrzymaj kopanie i uruchom je ponownie. Jeśli to się powtórzy, wyłącz podkręcanie karty."
 hint_missing_exe = "W tym folderze brakuje pliku nember-miner.exe. Mógł go usunąć program antywirusowy."
 hint_start_failed = "Nie udało się uruchomić minera: {error}"
 hint_open_faq = "Otwórz FAQ"
