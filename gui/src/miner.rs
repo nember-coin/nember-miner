@@ -27,6 +27,7 @@ pub enum Hint {
     Memory,
     NoNet,
     Auth,
+    WrongResults,
 }
 
 impl Hint {
@@ -37,12 +38,28 @@ impl Hint {
             Hint::Memory => "hint_memory",
             Hint::NoNet => "hint_no_net",
             Hint::Auth => "hint_auth",
+            Hint::WrongResults => "hint_wrong_results",
         }
     }
     /// Restarting cannot help with these.
     pub fn fatal(self) -> bool {
         matches!(self, Hint::NoGpu | Hint::Driver | Hint::Auth)
     }
+}
+
+/// This many wrong results in a row mean the card's work is lost, although the speed looks
+/// normal. A single one now and then is harmless.
+const WRONG_IN_A_ROW: u32 = 5;
+
+/// The miner checks each result of the card on the CPU (libethcore/Farm.cpp) and never sends
+/// a wrong one to the pool, so neither the speed nor the share numbers show it.
+fn is_wrong_result(line: &str) -> bool {
+    line.contains("gave incorrect result")
+}
+
+/// The pool answered a share. It passed the check on the CPU, so the card calculates right.
+fn is_share_answer(line: &str) -> bool {
+    line.contains("**Accepted") || line.contains("**Rejected")
 }
 
 /// Maps a miner log line to a hint. The texts come from the miner's own sources
@@ -134,6 +151,7 @@ pub struct LogBuf {
     pub hint: Option<Hint>,
     /// When the pool last sent work.
     pub last_job: Option<Instant>,
+    wrong_in_a_row: u32,
 }
 
 /// "Job: 6ed950df… block 28327 …" from PoolManager. A found share ("Sol: … Job: …") is not new work.
@@ -155,7 +173,16 @@ impl LogBuf {
         if matches!(self.hint, Some(Hint::NoNet | Hint::Auth)) && pool_reached(&line) {
             self.hint = None;
         }
-        if let Some(h) = hint_for(&line) {
+        if is_wrong_result(&line) {
+            self.wrong_in_a_row += 1;
+        } else if is_share_answer(&line) {
+            self.wrong_in_a_row = 0;
+            if self.hint == Some(Hint::WrongResults) {
+                self.hint = None;
+            }
+        }
+        let wrong = (self.wrong_in_a_row >= WRONG_IN_A_ROW).then_some(Hint::WrongResults);
+        if let Some(h) = hint_for(&line).or(wrong) {
             // the more serious hint wins
             if self.hint.is_none_or(|old| !old.fatal()) {
                 self.hint = Some(h);
@@ -504,6 +531,28 @@ mod tests {
         // new work, but not a found share
         assert!(is_new_job(" i 14:02:11 <unknown> Job: 6ed950df... block 28327 pool.mn [1.2.3.4:6601]"));
         assert!(!is_new_job(" cu 00:05:40 cuda-0    Job: 6ed950df... Sol: 0xb2a7 found in 7.20 sec"));
+    }
+
+    #[test]
+    fn wrong_results_in_a_row_are_told() {
+        const WRONG: &str = " X 21:05:16 <unknown> GPU 0 gave incorrect result. Lower overclocking values if it happens frequently.";
+        const GOOD: &str = " i 21:06:25 <unknown> **Accepted   0 ms. 127.0.0.1:64495";
+        let mut b = LogBuf::default();
+        // one now and then is no reason to worry anybody
+        for _ in 0..20 {
+            b.push(WRONG.into());
+            b.push(GOOD.into());
+        }
+        assert_eq!(b.hint, None);
+        for _ in 0..WRONG_IN_A_ROW {
+            assert_eq!(b.hint, None);
+            b.push(WRONG.into());
+            b.push(" m 21:05:20 <unknown> 0:01 A20:F20 15.50 Mh - cu0 15.50".into());
+        }
+        assert_eq!(b.hint, Some(Hint::WrongResults));
+        assert!(!Hint::WrongResults.fatal());
+        b.push(GOOD.into());
+        assert_eq!(b.hint, None);
     }
 
     #[test]

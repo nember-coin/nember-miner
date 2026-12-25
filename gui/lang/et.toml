@@ -79,6 +79,7 @@ heat_note = "Kaart läks pärast Starti {count} korda liiga kuumaks ja kaevandam
 temp_tip = "Kaardi temperatuur. {stop} °C juures peatub kaevandamine ise ja jätkub {resume} °C juures."
 hint_no_net = "Pooliga ei saa ühendust. Kontrolli internetiühendust ja pooli aadressi."
 hint_auth = "Pool ei võtnud aadressi vastu. Kasuta põhivõrgu aadressi, mis algab N-iga."
+hint_wrong_results = "Kaardi tulemused on valed, seepärast ei saa pool midagi, kuigi kiirus paistab tavaline. Peata kaevandamine ja alusta uuesti. Kui see kordub, võta kaardi ülekiirendamine maha."
 hint_missing_exe = "Selles kaustas pole faili nember-miner.exe. Võimalik, et viirusetõrje eemaldas selle."
 hint_start_failed = "Kaevurit ei õnnestunud käivitada: {error}"
 hint_open_faq = "Ava KKK"
