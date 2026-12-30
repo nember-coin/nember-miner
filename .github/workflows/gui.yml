@@ -3,7 +3,7 @@ name: GUI
 # Builds the Nember Miner GUI (gui/) from this public code in the pinned image.
 #
 # Pull requests: tests and a build, nothing is kept.
-# By hand on main (release build): also puts the official miner into the zip and signs a
+# By hand on main (release build): also puts the official miner into the packages and signs a
 # build attestation: anybody can check that the files came from this workflow and commit:
 #   gh attestation verify <file> --repo nember-coin/nember-miner
 # Nothing is published here; the release is made by hand from the files.
@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       miner_tag:
-        description: Miner release to put into the zip, e.g. v1.2.9-mainnet
+        description: Miner release to put into the packages, e.g. v1.2.9-mainnet
         required: true
 
 permissions:
@@ -46,8 +46,11 @@ jobs:
       - name: Test
         run: ./build.sh test
 
-      - name: Build
+      - name: Build for Windows
         run: ./build.sh windows
+
+      - name: Build for Linux
+        run: ./build.sh linux
 
       - name: Licences
         run: ./build.sh licenses
@@ -62,7 +65,8 @@ jobs:
         run: |
           mkdir miner
           gh release download "$MINER_TAG" --repo "$GITHUB_REPOSITORY" --dir miner \
-            --pattern 'nember-miner-*-windows-x64-cuda12.8.zip' --pattern SHA256SUMS --pattern SHA256SUMS.asc
+            --pattern 'nember-miner-*-windows-x64-*.zip' --pattern 'nember-miner-*-linux-x86_64-*.tar.gz' \
+            --pattern SHA256SUMS --pattern SHA256SUMS.asc
           curl -fsS --proto =https https://nember.org/nember-releases.asc | gpg --batch --quiet --import
           gpg --batch --status-fd 1 --verify miner/SHA256SUMS.asc miner/SHA256SUMS > status.txt
           grep -q "^\[GNUPG:\] VALIDSIG $KEY " status.txt
@@ -70,9 +74,9 @@ jobs:
       - name: Package
         if: github.event_name == 'workflow_dispatch'
         run: |
-          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 package/make-package.py miner/*.zip miner/SHA256SUMS
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 package/make-package.py miner
           mkdir upload
-          mv dist/nember-miner-gui-*.zip dist/SHA256SUMS "dist/Nember Miner GUI.exe" upload/
+          mv dist/nember-miner-gui-*.zip dist/nember-miner-gui-*.tar.gz dist/SHA256SUMS "dist/Nember Miner GUI.exe" dist/nember-miner-gui upload/
 
       - name: Upload
         if: github.event_name == 'workflow_dispatch'
@@ -104,4 +108,6 @@ jobs:
         with:
           subject-path: |
             files/*.zip
+            files/*.tar.gz
             files/*.exe
+            files/nember-miner-gui

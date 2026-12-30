@@ -510,26 +510,29 @@ The launcher is a separate download, `nember-miner-gui-<version>-windows-x64.zip
 `package/README.txt`, which says which file to open, and
 `THIRD-PARTY-LICENSES.txt`), so the classic package does not change. Each
 release lists its SHA256. Before a release the `.exe` is checked on VirusTotal.
+For Linux it is `nember-miner-gui-<version>-linux-x86_64.tar.gz` (`nember-miner-gui`,
+`nember-miner`, `start-mining.sh`, `package/README-linux.txt` as `README.txt`, the licences).
 
 The miner, its DLLs and licences are taken unchanged from the official miner
-release zip, so they are byte for byte the files on that release page:
+release files, so they are byte for byte the files on that release page:
 
 Release files are built on GitHub (`.github/workflows/gui.yml`, by hand on `main`, with the
-tag of the miner release): tests, build, the signature and checksum of the miner, the zip.
+tag of the miner release): tests, build, the signature and checksum of the miner, the packages.
 The workflow then signs a build attestation, so anybody can check that a file was built there
 from this public code: `gh attestation verify <file> --repo nember-coin/nember-miner`.
-For the zip it means that the workflow put it together; the miner inside is the published one.
-The same by hand; `Nember Miner GUI.exe` holds no build time, so the same code built in the
+For a package it means that the workflow put it together; the miner inside is the published one.
+The same by hand; the programs hold no build time, so the same code built in the
 same image gives the same file:
 
 ```sh
 ./build.sh windows      # dist/Nember Miner GUI.exe
+./build.sh linux        # dist/nember-miner-gui
 ./build.sh licenses     # dist/THIRD-PARTY-LICENSES.txt
-python3 package/make-package.py <nember-miner-...-windows-x64-cuda12.8.zip> <its SHA256SUMS>
+python3 package/make-package.py <folder with the miner's .zip, .tar.gz and SHA256SUMS>
 ```
 
 `THIRD-PARTY-LICENSES.txt` holds the licence of every Rust library in the
-`.exe` (made by cargo-about 0.9.3 from `Cargo.lock`; `about.toml` lists the
+`.exe` and the Linux program (made by cargo-about 0.9.3 from `Cargo.lock`; `about.toml` lists the
 licences allowed, all permissive, and the build fails on any other), the two
 fonts and the icons in `assets/`, and the MinGW-w64 runtime (winpthreads, C startup code)
 that the Windows build links in statically.

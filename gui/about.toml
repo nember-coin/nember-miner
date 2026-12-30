@@ -15,6 +15,6 @@ accepted = [
     "OFL-1.1",
     "Ubuntu-font-1.0",
 ]
-targets = ["x86_64-pc-windows-gnu"]
+targets = ["x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
