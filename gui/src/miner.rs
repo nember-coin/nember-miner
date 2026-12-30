@@ -68,7 +68,8 @@ pub fn hint_for(line: &str) -> Option<Hint> {
     let l = line.to_ascii_lowercase();
     if l.contains("no usable mining devices") {
         Some(Hint::NoGpu)
-    } else if l.contains("insufficient cuda driver") {
+    } else if l.contains("insufficient cuda driver") || l.contains("unsupported_ptx_version") {
+        // the second: a driver of the same CUDA generation, but older than the kernel compiler
         Some(Hint::Driver)
     } else if l.contains("insufficient gpu memory") || l.contains("insufficient memory") || l.contains("out of memory") {
         Some(Hint::Memory)
@@ -113,6 +114,10 @@ pub fn without_sensors(line: &str) -> String {
     while i < words.len() {
         if is_temp(words[i]) && words.get(i + 1).is_some_and(|w| is_fan(w)) {
             i += 2;
+            // From 1.2.9 the power is a word of its own: `67C 69% 130W`
+            if words.get(i).is_some_and(|w| w.strip_suffix('W').is_some_and(digits)) {
+                i += 1;
+            }
             continue;
         }
         kept.push(words[i]);
@@ -152,6 +157,8 @@ pub struct LogBuf {
     /// When the pool last sent work.
     pub last_job: Option<Instant>,
     wrong_in_a_row: u32,
+    /// The log is on the screen, so each new line is worth drawing.
+    pub watched: bool,
 }
 
 /// "Job: 6ed950df… block 28327 …" from PoolManager. A found share ("Sol: … Job: …") is not new work.
@@ -303,16 +310,28 @@ fn free_port() -> u16 {
 
 /// `nember-miner --version` prints "nember-miner X.Y.Z"; returns X.Y.Z.
 pub fn miner_version(dir: &Path) -> Option<String> {
+    if missing_file(dir).is_some() {
+        return None;
+    }
     let mut cmd = Command::new(dir.join(MINER_EXE));
     cmd.arg("--version").stdin(Stdio::null()).stderr(Stdio::null());
     crate::platform::hide_window(&mut cmd);
-    let out = cmd.output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
+    // A miner that never answers (a hanging driver, an antivirus) must not stay behind for ever.
+    let mut child = cmd.stdout(Stdio::piped()).spawn().ok()?;
+    let _job = crate::platform::Job::kill_on_close(&child);
+    if !ends_within(&mut child, VERSION_WAIT) {
+        let _ = child.kill();
+        return None;
+    }
+    let mut out = Vec::new();
+    child.stdout.take()?.take(4096).read_to_end(&mut out).ok()?;
+    let text = String::from_utf8_lossy(&out);
     text.split_whitespace().skip_while(|w| *w != "nember-miner").nth(1).map(|v| v.to_string())
 }
 
 pub struct Miner {
     child: Child,
+    ended: bool,
     _job: crate::platform::Job,
     stop: Arc<AtomicBool>,
     pub stats: Arc<Mutex<Option<Stats>>>,
@@ -320,16 +339,67 @@ pub struct Miner {
     pub classic: bool,
 }
 
+/// The first file the miner in this folder cannot start without. Windows would only say so in its
+/// own box, in its own language, and the miner would wait behind that box.
+pub fn missing_file(dir: &Path) -> Option<String> {
+    let Ok(exe) = std::fs::read(dir.join(MINER_EXE)) else {
+        // held by an antivirus is not the same as gone: starting it tells the reason
+        return (!dir.join(MINER_EXE).is_file()).then(|| MINER_EXE.to_string());
+    };
+    missing_library(dir, &exe, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// NVIDIA's run-time compiler comes in the miner's package. Its name is read from the miner itself,
+/// so a miner without it, or with another version, is judged right. A copy on the PATH will do.
+fn missing_library(dir: &Path, exe: &[u8], path: &std::ffi::OsStr) -> Option<String> {
+    const START: &[u8] = b"nvrtc64_";
+    let at = exe.windows(START.len()).position(|w| w == START)?;
+    let name = exe[at..].iter().take(40).take_while(|b| b.is_ascii_alphanumeric() || **b == b'_' || **b == b'.').map(|b| *b as char).collect::<String>();
+    if !name.ends_with(".dll") {
+        return None;
+    }
+    if !dir.join(&name).is_file() {
+        return (!std::env::split_paths(path).any(|p| p.join(&name).is_file())).then_some(name);
+    }
+    // It loads this one from its own folder; the miner's file does not name it.
+    let builtins = std::fs::read_dir(dir).ok()?.flatten().any(|f| {
+        let n = f.file_name().to_string_lossy().to_ascii_lowercase();
+        n.starts_with("nvrtc-builtins64_") && n.ends_with(".dll")
+    });
+    (!builtins).then(|| "nvrtc-builtins64_*.dll".to_string())
+}
+
 pub enum StartError {
-    MissingExe,
+    /// The name of a file the miner needs.
+    Missing(String),
     Spawn(String),
+}
+
+/// How long a miner may take to finish by itself (it takes about 0.1 s).
+const STOP_WAIT: Duration = Duration::from_millis(1500);
+/// How long the window waits for a killed miner to be gone. A hanging driver can hold it longer.
+const KILL_WAIT: Duration = Duration::from_secs(2);
+const VERSION_WAIT: Duration = Duration::from_secs(10);
+
+/// False when the program still runs after that time.
+fn ends_within(child: &mut Child, time: Duration) -> bool {
+    let asked = Instant::now();
+    loop {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return true;
+        }
+        if asked.elapsed() >= time {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 impl Miner {
     pub fn start(dir: &Path, args: &[String], port: u16, classic: bool, log: Arc<Mutex<LogBuf>>, repaint: impl Fn() + Send + Sync + Clone + 'static) -> Result<Miner, StartError> {
         let exe = dir.join(MINER_EXE);
-        if !exe.is_file() {
-            return Err(StartError::MissingExe);
+        if let Some(file) = missing_file(dir) {
+            return Err(StartError::Missing(file));
         }
         let mut cmd = Command::new(&exe);
         cmd.args(args).current_dir(dir).stdin(Stdio::null());
@@ -341,8 +411,12 @@ impl Miner {
             cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
             crate::platform::hide_window(&mut cmd);
         }
+        crate::platform::ignore_ctrl_c(false);
         let mut child = cmd.spawn().map_err(|e| StartError::Spawn(e.to_string()))?;
         let job = crate::platform::Job::kill_on_close(&child);
+        if !job.holds() {
+            log.lock().unwrap().push("--- Windows did not tie the miner to this program: if the program crashes, close nember-miner yourself ---".into());
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(Mutex::new(None));
 
@@ -371,7 +445,14 @@ impl Miner {
                             if line.is_empty() {
                                 continue;
                             }
-                            log.lock().unwrap().push(line);
+                            {
+                                let mut l = log.lock().unwrap();
+                                let hint = l.hint;
+                                l.push(line);
+                                if !l.watched && l.hint == hint {
+                                    continue;
+                                }
+                            }
                             let mut l = last.lock().unwrap();
                             if l.elapsed() >= Duration::from_millis(250) {
                                 *l = Instant::now();
@@ -392,7 +473,15 @@ impl Miner {
                     let s = query_api(port);
                     let changed = {
                         let mut cur = stats.lock().unwrap();
-                        let changed = *cur != s;
+                        // the running time alone is not news, nor is a part of a watt
+                        let still = |s: &Option<Stats>| {
+                            s.clone().map(|mut s| {
+                                s.runtime_s = 0;
+                                s.devices.iter_mut().for_each(|d| d.power_w = d.power_w.round());
+                                s
+                            })
+                        };
+                        let changed = still(&cur) != still(&s);
                         if s.is_some() || cur.is_some() {
                             *cur = s;
                         }
@@ -411,7 +500,7 @@ impl Miner {
             });
         }
 
-        Ok(Miner { child, _job: job, stop, stats, started: Instant::now(), classic })
+        Ok(Miner { child, ended: false, _job: job, stop, stats, started: Instant::now(), classic })
     }
 
     pub fn api_port() -> u16 {
@@ -429,22 +518,70 @@ impl Miner {
 
     pub fn stop(mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.end();
         // the job object closes here too and takes anything the miner started with it
+    }
+
+    /// Asks the miner to finish, so it lets go of the card by itself. Killed in the middle of its work,
+    /// the NVIDIA driver writes an error to the Windows log every time. A miner that does not answer is killed.
+    fn end(&mut self) {
+        if std::mem::replace(&mut self.ended, true) {
+            return;
+        }
+        // While it prepares the card it does not listen for several seconds: then there is nothing to wait for.
+        let mining = self.stats.lock().unwrap().as_ref().is_some_and(|s| s.hashrate > 0.0);
+        if mining && matches!(self.child.try_wait(), Ok(None)) && crate::platform::ask_to_stop(&self.child) {
+            if ends_within(&mut self.child, STOP_WAIT) {
+                return;
+            }
+        }
+        let _ = self.child.kill();
+        let _ = ends_within(&mut self.child, KILL_WAIT);
     }
 }
 
 impl Drop for Miner {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = self.child.kill();
+        self.end();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_hanging_program_is_not_waited_for() {
+        let mut c = Command::new("sleep").arg("30").spawn().unwrap();
+        let t = Instant::now();
+        assert!(!ends_within(&mut c, Duration::from_millis(200)) && t.elapsed() < Duration::from_secs(5));
+        c.kill().unwrap();
+        assert!(ends_within(&mut c, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_missing_library_is_named() {
+        let d = std::env::temp_dir().join(format!("nember-missing-{}", std::process::id()));
+        let (own, other) = (d.join("own"), d.join("other"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let exe = b"MZ..\0nvrtc64_120_0.dll\0KERNEL32.dll\0";
+        let nothing = std::ffi::OsStr::new("");
+        assert_eq!(missing_file(&own).as_deref(), Some(MINER_EXE));
+        assert_eq!(missing_library(&own, exe, nothing).as_deref(), Some("nvrtc64_120_0.dll"));
+        // a miner that does not use it
+        assert_eq!(missing_library(&own, b"MZ..KERNEL32.dll\0", nothing), None);
+        // installed elsewhere on the computer
+        std::fs::write(other.join("nvrtc64_120_0.dll"), b"x").unwrap();
+        assert_eq!(missing_library(&own, exe, other.as_os_str()), None);
+        std::fs::write(own.join("nvrtc64_120_0.dll"), b"x").unwrap();
+        assert_eq!(missing_library(&own, exe, nothing).as_deref(), Some("nvrtc-builtins64_*.dll"));
+        std::fs::write(own.join("nvrtc-builtins64_128.dll"), b"x").unwrap();
+        assert_eq!(missing_library(&own, exe, nothing), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn own_status_polls_are_left_out() {
@@ -476,6 +613,7 @@ mod tests {
         assert_eq!(without_sensors(" m 00:12:02 <unknown> 0:03 A22 10.43 Mh - cu0 10.43 67C 69%"), " m 00:12:02 <unknown> 0:03 A22 10.43 Mh - cu0 10.43");
         assert_eq!(without_sensors(" m 14:00 main 0:10 A9:R1 21.1 Mh - cu0 10.5 65C 65%130.017000 cu1 10.6 0C 0%"), " m 14:00 main 0:10 A9:R1 21.1 Mh - cu0 10.5 cu1 10.6");
         // other lines, even with the same words, stay as they are
+        assert_eq!(without_sensors(" m 14:00:01 main      0:10 A9 21.1 Mh - cu0 10.5 65C 65% 130W cu1 10.6 0C 0%"), " m 14:00:01 main      0:10 A9 21.1 Mh - cu0 10.5 cu1 10.6");
         assert_eq!(without_sensors(" i 00:12:01 <unknown> Epoch : 0 Difficulty : 84.05 Mh"), " i 00:12:01 <unknown> Epoch : 0 Difficulty : 84.05 Mh");
         assert_eq!(without_sensors(" i 14:00 main GPU0 at 67C 69%"), " i 14:00 main GPU0 at 67C 69%");
         assert_eq!(without_sensors(" m 00:12:02 <unknown> 0:03 A22 10.43 Mh - cu0 10.43"), " m 00:12:02 <unknown> 0:03 A22 10.43 Mh - cu0 10.43");
@@ -485,6 +623,7 @@ mod tests {
     fn hints_from_real_miner_lines() {
         assert_eq!(hint_for(" X 14:02:11 main     Error: No usable mining devices found"), Some(Hint::NoGpu));
         assert_eq!(hint_for("CUDA Error : Insufficient CUDA driver 11040"), Some(Hint::Driver));
+        assert_eq!(hint_for(" X 14:02 cuda-0 Mining stopped on this device: GPU error: CUDA error in func compileKernel at line 512 calling cuDriver().cuModuleLoadDataEx(&m_module[slot], ptx, 6, jitOpt, jitOptVal) failed with error CUDA_ERROR_UNSUPPORTED_PTX_VERSION"), Some(Hint::Driver));
         assert_eq!(hint_for(" i 14:02 stratum  Worker not authorized : Invalid address"), Some(Hint::Auth));
         assert_eq!(hint_for(" X 14:02 stratum  Could not resolve host pool.nember.org, Host not found"), Some(Hint::NoNet));
         assert_eq!(hint_for(" X 14:02 cuda     GPU0 Insufficient GPU memory, mining paused"), Some(Hint::Memory));

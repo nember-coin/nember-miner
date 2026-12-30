@@ -2,35 +2,36 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
-//! Update notice. Reads https://nember.org/miner-version.json once at start and
-//! then once a day. Nothing is downloaded or installed: the Download button only
-//! opens the release page in the browser.
+//! Update notice. Reads https://nember.org/miner-version.json at start and
+//! then every 6 hours. Nothing is downloaded or installed: the Download button only
+//! opens the release page in the browser. The file gives numbers only: the link and the
+//! words are built in, so a changed file cannot send anybody elsewhere.
 //!
 //! The file (older miners read only `latest` and `url`):
 //! {"latest":"1.2.7","url":"…","gui":"0.1.0-beta","gui_url":"…",
 //!  "important":false,"important_note":""}
+//! `url`, `gui_url` and `important_note` are for versions before 0.3 and are not read here.
 
 use serde::Deserialize;
 
 pub const VERSION_URL: &str = "https://nember.org/miner-version.json";
 pub const RELEASES_URL: &str = "https://github.com/nember-coin/nember-miner/releases/latest";
+/// All releases, the newest first: a beta of this program is not "latest" on GitHub.
+pub const ALL_RELEASES_URL: &str = "https://github.com/nember-coin/nember-miner/releases";
 
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 pub struct VersionFile {
     pub latest: String,
-    pub url: String,
     pub gui: String,
-    pub gui_url: String,
     pub important: bool,
-    pub important_note: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Notice {
     UpToDate,
-    New { version: String, url: String },
-    Important { version: String, url: String, note: String },
+    New { version: String, url: &'static str },
+    Important { version: String, url: &'static str },
 }
 
 /// "1.2.7" → (1,2,7,true); "0.1.0-beta" → (0,1,0,false): a beta is older than the release.
@@ -54,11 +55,13 @@ pub fn newer(remote: &str, local: &str) -> bool {
     }
 }
 
-/// A download link from the version file may only lead to Nember's releases or website,
-/// not to a chat invite, even if the file on the website was changed by someone else.
-fn safe_url(u: &str) -> String {
-    let download = u.starts_with("https://github.com/nember-coin/") || u.starts_with("https://nember.org/");
-    if download && crate::platform::allowed_url(u) { u.to_string() } else { RELEASES_URL.to_string() }
+/// The version as it is shown: numbers, and at most a word that every beta has. A sentence
+/// or an address after the numbers is left out.
+fn shown(v: &str) -> String {
+    let Some((a, b, c, _)) = key(v) else { return String::new() };
+    let pre = v.split_once('+').map_or(v, |(v, _)| v).split_once('-').map_or("", |(_, p)| p);
+    let word = pre.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if ["alpha", "beta", "rc"].contains(&word) && pre.len() < 12 { format!("{a}.{b}.{c}-{pre}") } else { format!("{a}.{b}.{c}") }
 }
 
 /// Decides what the window shows. `miner` is None when nember-miner.exe was not found.
@@ -69,20 +72,23 @@ pub fn decide(f: &VersionFile, gui: &str, miner: Option<&str>) -> Notice {
         return Notice::UpToDate;
     }
     let (version, url) = if gui_new {
-        (format!("GUI {}", f.gui), safe_url(if f.gui_url.is_empty() { &f.url } else { &f.gui_url }))
+        let both = if miner_new { format!(", nember-miner {}", shown(&f.latest)) } else { String::new() };
+        (format!("GUI {}{both}", shown(&f.gui)), ALL_RELEASES_URL)
     } else {
-        (f.latest.clone(), safe_url(&f.url))
+        (shown(&f.latest), RELEASES_URL)
     };
-    if f.important {
-        Notice::Important { version, url, note: f.important_note.chars().take(200).collect() }
-    } else {
-        Notice::New { version, url }
-    }
+    if f.important { Notice::Important { version, url } } else { Notice::New { version, url } }
 }
 
 /// Fetches the file. Any error simply means "no notice".
 pub fn fetch(gui_version: &str) -> Option<VersionFile> {
+    // The test build can be given the file's text, NEMBER_GUI_TEST_VERSION="{…}".
+    #[cfg(feature = "test-hooks")]
+    if let Ok(t) = std::env::var("NEMBER_GUI_TEST_VERSION") {
+        return serde_json::from_str(&t).ok();
+    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .https_only(true)
         .timeout_global(Some(std::time::Duration::from_secs(15)))
         .user_agent(format!("nember-miner-gui/{gui_version}"))
         .build()
@@ -123,21 +129,21 @@ mod tests {
         assert!(matches!(decide(&f, "0.1.0-beta", Some("1.2.7")), Notice::New { ref version, .. } if version == "1.2.8"));
         f.gui = "0.2.0".into();
         assert!(matches!(decide(&f, "0.1.0-beta", Some("1.2.8")), Notice::New { ref version, .. } if version == "GUI 0.2.0"));
+        assert!(matches!(decide(&f, "0.1.0-beta", Some("1.2.7")), Notice::New { ref version, .. } if version == "GUI 0.2.0, nember-miner 1.2.8"));
         f.important = true;
-        f.important_note = "Network upgrade at block 50000.".into();
         assert!(matches!(decide(&f, "0.1.0-beta", Some("1.2.8")), Notice::Important { .. }));
     }
 
     #[test]
-    fn foreign_links_are_replaced() {
-        let f: VersionFile = serde_json::from_str(r#"{"latest":"9.0.0","url":"https://evil.example/download"}"#).unwrap();
-        match decide(&f, "0.1.0-beta", Some("1.2.7")) {
-            Notice::New { url, .. } => assert_eq!(url, RELEASES_URL),
-            n => panic!("{n:?}"),
+    fn the_file_cannot_send_anybody_elsewhere() {
+        let read = |t: &str| serde_json::from_str::<VersionFile>(t).unwrap();
+        let bad = read(r#"{"latest":"9.0.0-get it at evil.example","url":"https://evil.example/","gui":"9.9.9-beta.evil.example","gui_url":"https://nember.org/other","important":true,"important_note":"Go to evil.example"}"#);
+        assert_eq!(decide(&bad, "0.1.0-beta", None), Notice::Important { version: "GUI 9.9.9".into(), url: ALL_RELEASES_URL });
+        assert_eq!(decide(&bad, "0.1.0-beta", Some("1.2.7")), Notice::Important { version: "GUI 9.9.9, nember-miner 9.0.0".into(), url: ALL_RELEASES_URL });
+        assert_eq!(decide(&bad, "10.0.0", Some("1.2.7")), Notice::Important { version: "9.0.0".into(), url: RELEASES_URL });
+        for (v, s) in [("1.2.9", "1.2.9"), ("v0.3.0-beta", "0.3.0-beta"), ("0.3.0-rc.2", "0.3.0-rc.2"), ("1.2.9-mainnet", "1.2.9"), ("1.2.7+commit.f7", "1.2.7"), ("garbage", "")] {
+            assert_eq!(shown(v), s.to_string());
         }
-        for bad in ["https://discord.gg/someinvite", "https://github.com/nember-coin/../x/y"] {
-            assert_eq!(safe_url(bad), RELEASES_URL);
-        }
-        assert_eq!(safe_url("https://github.com/nember-coin/nember-miner/releases/tag/v1.2.8"), "https://github.com/nember-coin/nember-miner/releases/tag/v1.2.8");
+        assert!([RELEASES_URL, ALL_RELEASES_URL].iter().all(|u| crate::platform::allowed_url(u)));
     }
 }

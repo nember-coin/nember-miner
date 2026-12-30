@@ -7,3 +7,5 @@
 *.bat text eol=crlf
 # HiveOS sources these files; CRLF would break them.
 scripts/hiveos/* text eol=lf
+# The texts are built into the program: the same bytes on every system.
+gui/** text=auto eol=lf

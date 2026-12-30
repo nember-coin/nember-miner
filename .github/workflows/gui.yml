@@ -1,0 +1,107 @@
+name: GUI
+
+# Builds the Nember Miner GUI (gui/) from this public code in the pinned image.
+#
+# Pull requests: tests and a build, nothing is kept.
+# By hand on main (release build): also puts the official miner into the zip and signs a
+# build attestation: anybody can check that the files came from this workflow and commit:
+#   gh attestation verify <file> --repo nember-coin/nember-miner
+# Nothing is published here; the release is made by hand from the files.
+on:
+  pull_request:
+    branches: [main]
+    paths: ['gui/**', '.github/workflows/gui.yml']
+  workflow_dispatch:
+    inputs:
+      miner_tag:
+        description: Miner release to put into the zip, e.g. v1.2.9-mainnet
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: gui
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        # build.sh runs as the user of the runner; new Docker volumes belong to root.
+        run: |
+          docker build -t nember-gui-builder:1.100.1 .
+          docker run --rm -v nember-gui-cargo:/c -v nember-gui-target:/t nember-gui-builder:1.100.1 chown "$(id -u):$(id -g)" /c /t
+
+      - name: Test
+        run: ./build.sh test
+
+      - name: Build
+        run: ./build.sh windows
+
+      - name: Licences
+        run: ./build.sh licenses
+
+      - name: Get the official miner
+        if: github.event_name == 'workflow_dispatch'
+        # The checksum list must be signed with the Nember release key.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MINER_TAG: ${{ inputs.miner_tag }}
+          KEY: AA67DC55D447A017DAD4B7F823C201600D6C94C0
+        run: |
+          mkdir miner
+          gh release download "$MINER_TAG" --repo "$GITHUB_REPOSITORY" --dir miner \
+            --pattern 'nember-miner-*-windows-x64-cuda12.8.zip' --pattern SHA256SUMS --pattern SHA256SUMS.asc
+          curl -fsS --proto =https https://nember.org/nember-releases.asc | gpg --batch --quiet --import
+          gpg --batch --status-fd 1 --verify miner/SHA256SUMS.asc miner/SHA256SUMS > status.txt
+          grep -q "^\[GNUPG:\] VALIDSIG $KEY " status.txt
+
+      - name: Package
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 package/make-package.py miner/*.zip miner/SHA256SUMS
+          mkdir upload
+          mv dist/nember-miner-gui-*.zip dist/SHA256SUMS "dist/Nember Miner GUI.exe" upload/
+
+      - name: Upload
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nember-miner-gui
+          path: gui/upload/
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    # A job of its own: the build, which runs code of many libraries, cannot sign.
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nember-miner-gui
+          path: files
+
+      - name: Attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            files/*.zip
+            files/*.exe

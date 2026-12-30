@@ -88,6 +88,19 @@ around the miner is described in [gui/BUILDING.md](gui/BUILDING.md).
 
 Licensed under the [GNU General Public License, Version 3](LICENSE); the
 vendored `ethash/` library is under the [Apache License 2.0](ethash/LICENSE).
+The window around the miner (`gui/`) is a separate program under the
+[MIT license](gui/package/README.txt); it only starts the miner.
+
+You may change and share the code under these licenses. If you publish a changed
+version, please give it a name of its own and do not present it as an official
+Nember release.
+
+The signature on `SHA256SUMS` (since 1.2.8, see [SECURITY.md](SECURITY.md#verifying-releases))
+confirms only the files that this project published on the Releases page. It does
+not cover changed copies or files from other sites.
+
+Nember is an independent project, not affiliated with or endorsed by Home Assistant
+or evcc, which the window can read if the user chooses so.
 
 `nember-miner` is a fork of
 [kawpowminer](https://github.com/RavenCommunity/kawpowminer), which comes from

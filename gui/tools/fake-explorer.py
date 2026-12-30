@@ -3,8 +3,9 @@
 # file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
 """Fake explorer for the launcher's "Blocks found" tests. Answers /api/mined/<address>
-the way the real explorer does. state.json next to this file decides the answer (python3 fake-explorer.py [port]):
-{"blocks": N, "last": H, "mode": "ok" | "down" | "slow" | "garbage" | "503" | "other"}
+and /api/address/<address> the way the real explorer does. state.json next to this file decides the answer (python3 fake-explorer.py [port]):
+{"blocks": N, "last": H, "balance": "12.5", "mode": "ok" | "down" | "slow" | "garbage" | "503" | "other"}
+"payee" in state.json: the address that found three of the blocks of /api/recent/30.
 Also /api/status, /api/network and /miner-pools.json for the pool choice, and the test
 build's pools (src/pools.rs) on ports 18801-18803. "pools_down": [18801] in state.json
 makes a pool stop answering; port 18809 never answers."""
@@ -26,6 +27,12 @@ class H(BaseHTTPRequestHandler):
                  "/api/network": {"windows": [{"builders": [{"tag": "/alpha/", "percent": 19.7}, {"tag": "/beta/", "percent": 4.1}, {"tag": "/pool.nember.org/", "percent": 8.8}],
                                                "addresses": {"top": [{"address": "NBig", "percent": 40.2}]}}]},
                  "/miner-pools.json": {"pools": st.get("overrides", {})}}.get(self.path)
+        if self.path == "/api/recent/30" and st.get("mode", "ok") == "ok":
+            gaps = [64, 41, 95, 52, 47, 70, 35, 33, 58, 54, 102, 30, 40, 44, 38, 56, 51, 47, 92, 66, 49, 53, 18, 60, 24, 96, 80, 64, 29, 88]
+            t, fixed = 1798000000, []
+            for i, g in enumerate(gaps):
+                t += g
+                fixed.insert(0, {"height": 40454 + i, "hash": "%064x" % i, "time": t, "coinbase_tag": "/pool.nember.org/", "payee": st.get("payee", "") if i in (9, 17, 25) else "NOther"})
         if fixed is not None:
             raw = json.dumps(fixed).encode()
             self.send_response(200); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw); return
@@ -42,8 +49,11 @@ class H(BaseHTTPRequestHandler):
             self.send_response(502); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw); return
         else:
             n = st["blocks"]
-            body = {"address": "NOtherAddress" if mode == "other" else addr, "blocks": n,
-                    "first_height": 100 if n else None, "last_height": st.get("last") if n else None}
+            body = {"address": "NOtherAddress" if mode == "other" else addr}
+            if self.path.startswith("/api/address/"):
+                body["balance"] = st.get("balance", "0.00000000")
+            else:
+                body |= {"blocks": n, "first_height": 100 if n else None, "last_height": st.get("last") if n else None}
             code = 200
         raw = json.dumps(body).encode()
         self.send_response(code); self.send_header("Content-Type", "application/json")
