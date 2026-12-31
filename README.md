@@ -7,6 +7,10 @@ NVIDIA cards mine through CUDA, AMD cards through OpenCL (beta).
 - **Nember changes, tests and quick start:** [NEMBER.md](NEMBER.md)
 - **Downloads:** the [Releases](https://github.com/nember-coin/nember-miner/releases)
   page, each file with its SHA256 checksum
+- **Prefer a window?** Nember Miner GUI (beta) for Windows and Linux has this
+  miner inside: [download](https://nember.org/miner),
+  [guide with pictures](https://nember.org/docs/nember-miner-gui/), code in
+  [gui/](gui)
 - **Guides:** <https://nember.org>
 - **Security problems:** [SECURITY.md](SECURITY.md)
 

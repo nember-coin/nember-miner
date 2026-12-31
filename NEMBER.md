@@ -173,8 +173,10 @@ Antivirus programs often flag crypto miners, honest ones too. On the test PC
 Windows Defender quarantined the locally built `kawpowminer.exe` as
 `Trojan:Win32/Bearfoos.B!ml` and `Trojan:Script/Wacatac.B!ml` (`!ml` = a
 machine-learning guess, not a known virus). Check a download against its
-SHA256 checksum first; if it matches, allow only the program files
-`nember-miner.exe` and `Nember Miner GUI.exe`. Never turn the antivirus off.
+SHA256 checksum first. A match shows that the file is the one this project
+published, not that a program is safe. If you are not sure, do not allow it. If
+you decide to allow it, allow only the program files `nember-miner.exe` and
+`Nember Miner GUI.exe`. Never turn the antivirus off.
 Since 1.2.8 the checksum list is signed (`SHA256SUMS.asc`); the program files
 are not code-signed yet. Current status: https://nember.org/docs/antivirus/
 
