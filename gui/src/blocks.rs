@@ -12,22 +12,31 @@
 //! pays this address. A block that lost the race to another block is not in
 //! the chain, so it is not counted anywhere.
 //!
+//! The coins on the address come from the same place, `/api/address/<address>`, with any
+//! pool. Coins a pool still keeps are not among them.
+//!
+//! The latest blocks of the chain, for the picture on the page of the pool, come from
+//! `/api/recent/30` while that page is open. Nothing about the user is in that question.
+//!
 //! Asked once when a valid address is entered, right after Start, and every
-//! 2 minutes while mining. Nothing is sent except the address, which is public.
+//! 2 minutes while mining; after a question without an answer less and less often, up to
+//! 30 minutes (`guard::again`). Nothing is sent except the address, which is public.
 
+use crate::guard;
+use crate::scene::Found;
 use serde::Deserialize;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(not(feature = "test-hooks"))]
-const API: &str = "https://explorer.nember.org/api/mined/";
+const API: &str = "https://explorer.nember.org/api/";
 // The test build (build.sh windows-test) asks a local fake explorer, fixed when it is built.
 #[cfg(feature = "test-hooks")]
-const API: &str = "http://127.0.0.1:18799/api/mined/";
+const API: &str = "http://127.0.0.1:18799/api/";
 /// Between two questions while mining. Blocks come once a minute on the whole network.
 pub const POLL: Duration = Duration::from_secs(120);
-/// After a failed question while mining.
-const RETRY: Duration = Duration::from_secs(60);
+/// The latest blocks on the page of the pool are asked for again after this.
+const RECENT_EVERY: Duration = Duration::from_secs(60);
 /// Wait this long after the address changed, so a half-typed address is not asked about.
 const SETTLE: Duration = Duration::from_secs(2);
 /// How long "Block found!" stays: long enough to be seen by someone who looks
@@ -53,6 +62,30 @@ pub fn parse(json: &str, address: &str) -> Option<Mined> {
     (a.address == address).then_some(Mined { blocks: a.blocks, last_height: a.last_height.filter(|_| a.blocks > 0) })
 }
 
+#[derive(Deserialize)]
+struct Coins {
+    address: String,
+    balance: String,
+}
+
+/// The explorer's answer about the coins on an address, ready to show.
+pub fn parse_coins(json: &str, address: &str) -> Option<String> {
+    let a: Coins = serde_json::from_str(json).ok()?;
+    if a.address == address { coins(&a.balance) } else { None }
+}
+
+/// "1151.79860045" → "1 151.79": never rounded up. Less than one coin keeps every digit
+/// that says something, so a first small payment does not look like nothing.
+fn coins(s: &str) -> Option<String> {
+    let (whole, part) = s.split_once('.').unwrap_or((s, ""));
+    if part.len() > 8 || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: u64 = whole.parse().ok()?;
+    let part = if n > 0 { part.get(..2).unwrap_or(part) } else { part }.trim_end_matches('0');
+    Some(if part.is_empty() { group(n) } else { format!("{}.{part}", group(n)) })
+}
+
 /// "48210" → "48 210".
 pub fn group(n: u64) -> String {
     let s = n.to_string();
@@ -73,6 +106,8 @@ pub struct State {
     pub address: String,
     pub total: Option<u64>,
     pub last_height: Option<u64>,
+    /// The coins on the address now, ready to show.
+    pub coins: Option<String>,
     /// The total at the last Start. "This session" = total − base.
     pub base: Option<u64>,
     /// Start was pressed; the next answer becomes the base.
@@ -129,12 +164,12 @@ impl State {
     }
 }
 
-/// The row is shown only for a main-network address on Nember's public pool:
-/// that pool pays each block straight to the miner's address, so the count is exact.
-/// Another pool may pay later in a normal transaction, and "0" would mislead.
-pub fn address_for(check: &crate::conf::AddressCheck, public_pool: bool) -> Option<String> {
+/// Only a main-network address is asked about. Its blocks are counted only with Nember's
+/// public pool: that pool pays each block straight to the miner's address, so the count is
+/// exact. Another pool may pay later in a normal transaction, and "0" would mislead.
+pub fn address_for(check: &crate::conf::AddressCheck) -> Option<String> {
     match check {
-        crate::conf::AddressCheck::Mainnet(a) if public_pool => Some(a.clone()),
+        crate::conf::AddressCheck::Mainnet(a) => Some(a.clone()),
         _ => None,
     }
 }
@@ -144,18 +179,80 @@ fn poll() -> Duration {
     if cfg!(feature = "test-hooks") { Duration::from_secs(5) } else { POLL }
 }
 
-fn fetch(address: &str, gui_version: &str) -> Option<Mined> {
+fn fetch(what: &str, address: &str, gui_version: &str) -> Option<String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .user_agent(format!("nember-miner-gui/{gui_version}"))
         .build()
         .into();
-    let body = agent.get(format!("{API}{address}")).call().ok()?.body_mut().with_config().limit(64 * 1024).read_to_string().ok()?;
-    parse(&body, address)
+    agent.get(format!("{API}{what}/{address}")).call().ok()?.body_mut().with_config().limit(64 * 1024).read_to_string().ok()
+}
+
+#[derive(Deserialize)]
+struct Row {
+    height: u64,
+    time: i64,
+    #[serde(default)]
+    payee: String,
+}
+
+/// The explorer's latest blocks, the newest last, each with the time since the one before it.
+pub fn parse_recent(json: &str, address: &str) -> Option<Vec<Found>> {
+    let mut rows: Vec<Row> = serde_json::from_str(json).ok()?;
+    rows.sort_by_key(|r| r.height);
+    let next = |w: &[Row]| w[1].height == w[0].height + 1;
+    // the clocks of the miners differ a little, so a block can seem older than the one before
+    Some(rows.windows(2).filter(|w| next(w)).map(|w| Found { height: w[1].height, seconds: (w[1].time - w[0].time).max(0) as u64, yours: !address.is_empty() && w[1].payee == address }).collect())
+}
+
+/// The latest blocks, asked for only while someone looks at them.
+#[derive(Clone, Default)]
+pub struct Recent {
+    state: Arc<Mutex<RecentState>>,
+}
+
+#[derive(Default)]
+struct RecentState {
+    json: Option<String>,
+    /// The next question; None: at once.
+    next: Option<Instant>,
+    busy: bool,
+    failed: u32,
+}
+
+impl Recent {
+    /// None: not known yet. Err: the explorer did not answer.
+    pub fn look(&self, ctx: &eframe::egui::Context, address: &str, gui_version: &'static str) -> Option<Result<Vec<Found>, ()>> {
+        let mut s = self.state.lock().unwrap();
+        let now = Instant::now();
+        if !s.busy && s.next.is_none_or(|t| t <= now) {
+            s.busy = true;
+            let (state, ctx) = (self.state.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let json = fetch("recent", "30", gui_version).filter(|j| parse_recent(j, "").is_some());
+                let mut s = state.lock().unwrap();
+                s.busy = false;
+                s.failed = if json.is_some() { 0 } else { s.failed + 1 };
+                s.next = Some(Instant::now() + if json.is_some() { RECENT_EVERY.min(poll()) } else { guard::again(s.failed) });
+                s.json = json.or(s.json.take());
+                drop(s);
+                ctx.request_repaint();
+            });
+        }
+        if let Some(t) = s.next.filter(|_| !s.busy) {
+            ctx.request_repaint_after(t.saturating_duration_since(now));
+        }
+        match &s.json {
+            Some(j) => parse_recent(j, address).filter(|f| !f.is_empty()).map(Ok),
+            None => (s.failed > 0).then_some(Err(())),
+        }
+    }
 }
 
 struct Wish {
     address: Option<String>,
+    /// Count the blocks too, not only the coins.
+    count: bool,
     running: bool,
     next: Option<Instant>,
     /// A question is on its way; do not start a second one.
@@ -176,14 +273,15 @@ pub struct Poller {
 impl Poller {
     pub fn new(gui_version: &'static str, repaint: impl Fn() + Send + 'static) -> Poller {
         let shared = Arc::new(Shared {
-            wish: Mutex::new(Wish { address: None, running: false, next: None, busy: false }),
+            wish: Mutex::new(Wish { address: None, count: false, running: false, next: None, busy: false }),
             wake: Condvar::new(),
             state: Mutex::new(State::default()),
         });
         let s = shared.clone();
         std::thread::spawn(move || {
+            let mut failed = 0;
             loop {
-                let address = {
+                let (address, count) = {
                     let mut w = s.wish.lock().unwrap();
                     loop {
                         let now = Instant::now();
@@ -197,18 +295,28 @@ impl Poller {
                     match w.address.clone() {
                         Some(a) => {
                             w.busy = true;
-                            a
+                            (a, w.count)
                         }
                         None => continue,
                     }
                 };
-                let answer = fetch(&address, gui_version);
+                let coins = fetch("address", &address, gui_version).and_then(|b| parse_coins(&b, &address));
+                let mined = if count { fetch("mined", &address, gui_version).and_then(|b| parse(&b, &address)) } else { None };
+                let good = coins.is_some() && mined.is_some() == count;
+                failed = if good { 0 } else { failed + 1 };
                 {
                     let mut st = s.state.lock().unwrap();
                     if st.address == address {
-                        match &answer {
-                            Some(m) => st.apply(m, Instant::now()),
-                            None => st.failed(),
+                        if let Some(m) = &mined {
+                            st.apply(m, Instant::now());
+                        }
+                        if coins.is_some() {
+                            st.coins = coins;
+                        }
+                        if good {
+                            (st.updated, st.stale) = (Some(Instant::now()), false);
+                        } else {
+                            st.failed();
                         }
                     }
                 }
@@ -216,7 +324,7 @@ impl Poller {
                     let mut w = s.wish.lock().unwrap();
                     w.busy = false;
                     if w.address.as_deref() == Some(address.as_str()) && w.running && w.next.is_none() {
-                        w.next = Some(Instant::now() + if answer.is_some() { poll() } else { RETRY.min(poll()) });
+                        w.next = Some(Instant::now() + if good { poll() } else { guard::again(failed) });
                     }
                 }
                 repaint();
@@ -225,14 +333,14 @@ impl Poller {
         Poller { shared }
     }
 
-    /// Called every frame: which address (if any) and whether the miner runs.
-    pub fn set(&self, address: Option<String>, running: bool) {
+    /// Called every frame: which address (if any), whether its blocks are counted and whether the miner runs.
+    pub fn set(&self, address: Option<String>, count: bool, running: bool) {
         let mut w = self.shared.wish.lock().unwrap();
         let mut changed = false;
-        if w.address != address {
+        if w.address != address || w.count != count {
             self.shared.state.lock().unwrap().reset(address.as_deref().unwrap_or(""));
             w.next = address.as_ref().map(|_| Instant::now() + SETTLE);
-            w.address = address;
+            (w.address, w.count) = (address, count);
             changed = true;
         }
         if w.running != running {
@@ -283,6 +391,29 @@ mod tests {
         assert_eq!(parse("<html>502 Bad Gateway</html>", A), None);
         assert_eq!(parse(&j.replace(A, "NOther"), A), None);
         assert_eq!(parse(&j.replace("3,", "-1,"), A), None);
+    }
+
+    #[test]
+    fn the_latest_blocks() {
+        let j = format!(r#"[{{"height":12,"hash":"c","time":190,"coinbase_tag":"/x/","payee":"{A}"}},{{"height":11,"time":100,"payee":"NOther"}},{{"height":10,"time":105}},{{"height":8,"time":1}}]"#);
+        let f = |height, seconds, yours| Found { height, seconds, yours };
+        assert_eq!(parse_recent(&j, A), Some(vec![f(11, 0, false), f(12, 90, true)]));
+        assert_eq!(parse_recent("[]", A), Some(vec![]));
+        assert_eq!(parse_recent(r#"{"error":"not found"}"#, A), None);
+        assert_eq!(parse_recent("<html>502</html>", A), None);
+    }
+
+    #[test]
+    fn coins_on_the_address() {
+        let j = |b: &str| parse_coins(&format!(r#"{{"address":"{A}","balance":"{b}"}}"#), A);
+        for (from, to) in [("1151.79860045", "1 151.79"), ("25.00000000", "25"), ("3.5", "3.5"), ("0.00000000", "0"), ("0", "0"), ("0.00012300", "0.000123"), ("1.009", "1")] {
+            assert_eq!(j(from).as_deref(), Some(to));
+        }
+        for bad in ["", "-1.5", "1.5e3", "abc", "1.-5", "1.123456789"] {
+            assert_eq!(j(bad), None, "{bad}");
+        }
+        assert_eq!(parse_coins(r#"{"address":"NOther","balance":"1"}"#, A), None);
+        assert_eq!(parse_coins(r#"{"error":"not found"}"#, A), None);
     }
 
     #[test]
@@ -340,13 +471,12 @@ mod tests {
     }
 
     #[test]
-    fn shown_only_for_mainnet_on_the_public_pool() {
+    fn asked_only_about_mainnet() {
         let main = AddressCheck::Mainnet(A.into());
-        assert_eq!(address_for(&main, true), Some(A.to_string()));
-        assert_eq!(address_for(&main, false), None);
-        assert_eq!(address_for(&AddressCheck::Testnet("Tx".into()), true), None);
-        assert_eq!(address_for(&AddressCheck::Typo, true), None);
-        assert_eq!(address_for(&AddressCheck::Empty, true), None);
+        assert_eq!(address_for(&main), Some(A.to_string()));
+        assert_eq!(address_for(&AddressCheck::Testnet("Tx".into())), None);
+        assert_eq!(address_for(&AddressCheck::Typo), None);
+        assert_eq!(address_for(&AddressCheck::Empty), None);
     }
 
     #[test]

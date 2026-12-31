@@ -6,6 +6,8 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/nember.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // No build time in the .exe: the same code gives the same file, so anybody can compare.
+        println!("cargo:rustc-link-arg-bins=-Wl,--no-insert-timestamp");
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/nember.ico")
             .set("ProductName", "Nember Miner")

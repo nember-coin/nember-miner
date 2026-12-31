@@ -27,6 +27,7 @@ pub const LANGS: &[LangInfo] = &[
     LangInfo { code: "uk", name: "Українська", reviewed: false, source: include_str!("../lang/uk.toml") },
     LangInfo { code: "pl", name: "Polski", reviewed: false, source: include_str!("../lang/pl.toml") },
     LangInfo { code: "es", name: "Español", reviewed: false, source: include_str!("../lang/es.toml") },
+    LangInfo { code: "fr", name: "Français", reviewed: false, source: include_str!("../lang/fr.toml") },
 ];
 
 #[derive(Default)]
@@ -62,13 +63,6 @@ impl Tr {
     }
 }
 
-/// The first start uses the Windows language when Nember has it, otherwise English.
-pub fn system_language() -> String {
-    let loc = sys_locale::get_locale().unwrap_or_default().to_ascii_lowercase();
-    let two = loc.get(..2).unwrap_or("");
-    LANGS.iter().find(|l| l.code == two).map(|l| l.code.to_string()).unwrap_or_else(|| "en".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,11 +89,27 @@ mod tests {
 
     #[test]
     fn no_money_words() {
-        // CLAUDE.md: no price, profit or income anywhere.
+        // No price, profit or income of the coin anywhere. The electricity price of the
+        // user's own Home Assistant is the one exception, in the texts named after it.
         for l in LANGS {
-            let all = l.source.to_lowercase();
-            for w in ["€", "$", "usd", "eur ", "profit", "price", "kasum", "hind", "прибыл", "цена", "gewinn", "preis"] {
+            let texts = parse(l.source);
+            let about_power = |k: &str| ["when_price", "price_", "ev_price_", "ha_under"].iter().any(|p| k.starts_with(p));
+            for (k, v) in texts.iter().filter(|(k, _)| about_power(k)) {
+                let v = v.to_lowercase();
+                for w in ["€", "$", "usd", "nemb", "profit", "cheap", "save", "odav", "kasum", "günstig", "barat", "tani", "дешев", "bon marché"] {
+                    assert!(!v.contains(w), "{} {k} contains {w}", l.code);
+                }
+            }
+            let all: String = texts.iter().filter(|(k, _)| !about_power(k)).map(|(_, v)| v.to_lowercase() + "\n").collect();
+            for w in [
+                "€", "$", "usd", "profit", "price", "kasum", "hind", "прибыл", "цена", "прибут", "ціна", "gewinn", "preis", "ganancia", "precio",
+                "bénéfice", "rentab",
+            ] {
                 assert!(!all.contains(w), "{} contains {w}", l.code);
+            }
+            // by word: French has "ordinateur", Polish "odzyskiwania" (recovery)
+            for w in all.split(|c: char| !c.is_alphabetic()) {
+                assert!(!["eur", "prix", "cena"].contains(&w) && !w.starts_with("zysk"), "{} contains {w}", l.code);
             }
         }
     }

@@ -76,9 +76,15 @@ pub fn write_miner_conf(dir: &Path, c: &MinerConf) -> std::io::Result<()> {
 }
 
 /// Write to a temporary file first, so a crash never leaves half a file behind.
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data)?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        // on the disk before the old file goes: a power cut would leave an empty one
+        f.sync_all()?;
+    }
     std::fs::rename(&tmp, path)
 }
 
@@ -226,7 +232,8 @@ pub struct GuiConf {
     pub classic_window: bool,
     pub start_with_windows: bool,
     pub custom_pool: String,
-    pub show_details: bool,
+    /// Which look the window size was chosen for (`LAYOUT` in main.rs).
+    pub layout: u32,
     pub window_width: f32,
     pub window_height: f32,
     /// "auto", "pick" or "own"; empty in settings from before 0.2.0.
@@ -240,12 +247,116 @@ pub struct GuiConf {
     pub pool_backup: bool,
     /// The card's speed when it last mined, in H/s, for the estimate.
     pub last_hashrate: f64,
+    /// `heater::Cause`; anything unknown: always.
+    pub mine_when: String,
+    /// One number a day, Monday first; bit 0 = the hour from 0 to 1 (`schedule::Week`).
+    pub mine_hours: Vec<u32>,
+    /// The light look instead of the dark one.
+    pub light: bool,
+    /// The pictures of the pages move while the card works.
+    pub motion: bool,
+    /// The first page shows the whole ring instead of the house in it.
+    pub clock_up: bool,
     pub widget: bool,
     pub widget_on_top: bool,
     pub widget_large: bool,
+    /// The day as a ring; off: the older box with more lines.
+    pub widget_round: bool,
     /// Where the widget was left, in points. None = not moved yet.
     pub widget_x: Option<f32>,
     pub widget_y: Option<f32>,
+    /// What is written to the phone, once Telegram or Discord is connected (`phone.rs`).
+    pub phone_trouble: bool,
+    pub phone_blocks: bool,
+    pub phone_status: bool,
+    /// How often the status message is changed: one of `notify::MINUTES`.
+    pub phone_minutes: u32,
+    /// Windows starts this other copy of the program, and the user wants it so.
+    pub autostart_left: String,
+    /// Home Assistant and what depends on it.
+    pub home: HomeConf,
+}
+
+/// The user's Home Assistant: which sensors, and the user's limits. The access key is not
+/// here (see `homeassistant::save_key`): this file is copied and shown around.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct HomeConf {
+    pub url: String,
+    pub room: String,
+    pub grid: String,
+    /// 1: above zero is sold; -1: above zero is bought; 0: the user has not said yet.
+    pub grid_sign: i8,
+    pub battery: String,
+    /// 1: above zero empties the battery; -1: charges it; 0: not said yet.
+    pub battery_sign: i8,
+    pub price: String,
+    pub price_unit: String,
+    pub price_max: Option<f64>,
+    pub switch: String,
+    /// The longest work while the switch stays on, 1 to 24 hours.
+    pub switch_hours: f64,
+    /// The user has read the safety notice of automatic work.
+    pub safety_read: bool,
+    pub room_limit: bool,
+    pub room_max: f64,
+    /// What the card uses, W: measured, or the user's guess until then.
+    pub card_w: f64,
+    pub card_measured: bool,
+    /// Readings that do not come from Home Assistant, by `Slot::name`. For such a reading
+    /// the sensor above is empty, so an older version simply sees that nothing is chosen.
+    pub web: std::collections::BTreeMap<String, WebConf>,
+}
+
+/// One reading with a web address of its own (`web.rs`). Never a password or a key.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct WebConf {
+    /// "evcc" or "address"; anything unknown is never read, and the card rests.
+    pub kind: String,
+    pub url: String,
+    pub path: String,
+    pub unit: String,
+    /// Price only: the page counts by MWh, the window by kWh.
+    pub per_mwh: bool,
+    /// Price only: grid fees and the like for one kWh, then the tax on all of it, %.
+    pub add: f64,
+    pub tax: f64,
+}
+
+impl WebConf {
+    /// The price on the page → what the user pays, as far as the user has told.
+    pub fn price(&self, v: f64) -> f64 {
+        if self.kind != "address" {
+            return v;
+        }
+        let fine = |x: f64, most: f64| if x.is_finite() { x.clamp(-most, most) } else { 0.0 };
+        (v / if self.per_mwh { 1000.0 } else { 1.0 } + fine(self.add, 1e5)) * (1.0 + fine(self.tax, 100.0).max(0.0) / 100.0)
+    }
+}
+
+impl Default for HomeConf {
+    fn default() -> Self {
+        HomeConf {
+            url: String::new(),
+            room: String::new(),
+            grid: String::new(),
+            grid_sign: 0,
+            battery: String::new(),
+            battery_sign: 0,
+            price: String::new(),
+            price_unit: String::new(),
+            price_max: None,
+            switch: String::new(),
+            switch_hours: crate::heater::SWITCH_HOURS,
+            safety_read: false,
+            room_limit: false,
+            room_max: 22.0,
+            card_w: 0.0,
+            card_measured: false,
+            web: Default::default(),
+        }
+    }
 }
 
 impl Default for GuiConf {
@@ -255,7 +366,7 @@ impl Default for GuiConf {
             classic_window: false,
             start_with_windows: false,
             custom_pool: String::new(),
-            show_details: false,
+            layout: 0,
             window_width: 480.0,
             window_height: 800.0,
             pool_mode: String::new(),
@@ -264,18 +375,66 @@ impl Default for GuiConf {
             pool_pick: String::new(),
             pool_backup: true,
             last_hashrate: 0.0,
+            mine_when: String::new(),
+            mine_hours: Vec::new(),
+            light: false,
+            motion: true,
+            clock_up: false,
             widget: false,
             widget_on_top: true,
             widget_large: false,
+            widget_round: true,
             widget_x: None,
             widget_y: None,
+            phone_trouble: true,
+            phone_blocks: true,
+            phone_status: true,
+            phone_minutes: 5,
+            autostart_left: String::new(),
+            home: HomeConf::default(),
         }
     }
 }
 
-/// The window settings, or None when this folder has none yet.
-pub fn read_gui_conf(dir: &Path) -> Option<GuiConf> {
-    std::fs::read_to_string(dir.join(GUI_CONF)).ok().and_then(|t| toml::from_str(&t).ok())
+/// None: there is no such file. Err: it is there, but it cannot be understood.
+fn read_conf(path: &Path) -> Option<Result<GuiConf, ()>> {
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(Err(())),
+    };
+    let c = std::str::from_utf8(&data).ok().filter(|t| !t.trim().is_empty()).and_then(|t| toml::from_str::<GuiConf>(t).ok());
+    Some(c.filter(|c| c.mine_when.is_empty() || crate::heater::Cause::from_saved(&c.mine_when).saved() == c.mine_when).ok_or(()))
+}
+
+/// The settings of this folder, or the ones used last. True: they were there but could not be
+/// read, so when the user wanted to mine is not known and nothing may start by itself.
+pub fn load_gui_conf(dir: &Path, mem: Option<&Path>) -> (GuiConf, bool) {
+    let own = read_conf(&dir.join(GUI_CONF));
+    let broken = matches!(own, Some(Err(())));
+    let last = || mem.and_then(|m| read_conf(&m.join(LAST_GUI_CONF)));
+    let (mut c, broken) = match own {
+        Some(Ok(c)) => (c, false),
+        _ => match last() {
+            Some(Ok(c)) => (c, false),
+            Some(Err(())) => (GuiConf::default(), true),
+            None => (GuiConf::default(), broken),
+        },
+    };
+    let max = c.home.room_max;
+    c.home.room_max = if max.is_finite() { max.clamp(5.0, 35.0) } else { 22.0 };
+    if !crate::notify::MINUTES.contains(&c.phone_minutes) {
+        c.phone_minutes = 5;
+    }
+    (c, broken)
+}
+
+/// Puts the settings that could not be read aside before new ones are written over them.
+pub fn keep_broken(dir: &Path) {
+    let file = dir.join(GUI_CONF);
+    if matches!(read_conf(&file), Some(Err(()))) {
+        let _ = std::fs::copy(&file, file.with_extension("conf.bad"));
+    }
 }
 
 pub fn write_gui_conf(dir: &Path, c: &GuiConf) -> std::io::Result<()> {
@@ -319,10 +478,6 @@ pub fn write_last_miner_conf(mem: &Path, c: &MinerConf) -> std::io::Result<()> {
     write_atomic(&mem.join(LAST_MINER_CONF), format_miner_conf(c).as_bytes())
 }
 
-pub fn read_last_gui_conf(mem: &Path) -> Option<GuiConf> {
-    std::fs::read_to_string(mem.join(LAST_GUI_CONF)).ok().and_then(|t| toml::from_str(&t).ok())
-}
-
 pub fn write_last_gui_conf(mem: &Path, c: &GuiConf) -> std::io::Result<()> {
     std::fs::create_dir_all(mem)?;
     let body = toml::to_string(c).map_err(std::io::Error::other)?;
@@ -340,12 +495,41 @@ fn read_miner_conf_file(path: &Path) -> Option<MinerConf> {
 
 /// Shortens an address for logs that people paste in public: `NQ7x…k3Fa`.
 pub fn short_address(a: &str) -> String {
-    if a.len() < 12 { a.to_string() } else { format!("{}…{}", &a[..4], &a[a.len() - 4..]) }
+    // by letters: what was typed by mistake need not be plain ASCII
+    let c: Vec<char> = a.chars().collect();
+    if c.len() < 12 { a.to_string() } else { c[..4].iter().chain(&['…']).chain(&c[c.len() - 4..]).collect() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broken_settings_are_not_taken_for_always() {
+        let d = std::env::temp_dir().join(format!("nember-broken-{}", std::process::id()));
+        let (own, mem) = (d.join("own"), d.join("mem"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&mem).unwrap();
+        let load = || load_gui_conf(&own, Some(&mem));
+        assert!(!load().1, "a new user");
+        for bad in ["", "mine_when = \"hours", "mine_when = \"tides\"", "\0\0\0\0"] {
+            std::fs::write(own.join(GUI_CONF), bad).unwrap();
+            assert!(load().1, "{bad:?}");
+        }
+        keep_broken(&own);
+        assert_eq!(std::fs::read(own.join(GUI_CONF).with_extension("conf.bad")).unwrap(), b"\0\0\0\0");
+        // the copy still knows
+        std::fs::write(mem.join(LAST_GUI_CONF), "mine_when = \"hours\"\nphone_minutes = 0\n[home]\nroom_max = nan\n").unwrap();
+        let (c, broken) = load();
+        assert_eq!((c.mine_when.as_str(), c.phone_minutes, c.home.room_max, broken), ("hours", 5, 22.0, false));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn any_text_can_be_shortened() {
+        assert_eq!(short_address("NQ7xAAAAAAAAk3Fa"), "NQ7x…k3Fa");
+        assert_eq!(short_address("Nжжжжжжжжжжжжж"), "Nжжж…жжжж");
+    }
 
     // A real mainnet address format: version 53 + 20 zero bytes, checksum computed.
     fn make(ver: u8, fill: u8) -> String {
@@ -460,9 +644,9 @@ mod tests {
     fn gui_conf_defaults_and_short_address() {
         let c: GuiConf = toml::from_str("language = \"et\"").unwrap();
         assert_eq!(c.language, "et");
-        assert!(!c.classic_window && c.pool_backup && c.pool_mode.is_empty() && !c.widget);
+        assert!(!c.classic_window && c.pool_backup && c.pool_mode.is_empty() && !c.widget && c.widget_round);
         // settings with a saved widget position survive a round trip
-        let w = GuiConf { widget: true, widget_x: Some(-20.5), widget_y: Some(3.0), ..c.clone() };
+        let w = GuiConf { widget: true, widget_round: false, widget_x: Some(-20.5), widget_y: Some(3.0), ..c.clone() };
         assert_eq!(toml::from_str::<GuiConf>(&toml::to_string(&w).unwrap()).unwrap(), w);
         assert_eq!(short_address("NQ7xR2abcdefghijkmnopqrstuvwxWk3Fa"), "NQ7x…k3Fa");
     }
@@ -481,7 +665,30 @@ mod tests {
         assert_eq!(read_last_miner_conf(&dir), None);
         let g = GuiConf { language: "de".into(), ..Default::default() };
         write_last_gui_conf(&dir, &g).unwrap();
-        assert_eq!(read_last_gui_conf(&dir), Some(g));
+        assert_eq!(load_gui_conf(&dir.join("none"), Some(&dir)), (g, false));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn readings_without_home_assistant_keep_old_settings_working() {
+        // written by an older version
+        let old: GuiConf = toml::from_str("mine_when = \"solar\"\n[home]\nurl = \"http://192.168.1.10:8123\"\ngrid = \"sensor.grid\"\ngrid_sign = -1\n").unwrap();
+        assert_eq!((old.home.grid.as_str(), old.home.grid_sign, old.home.web.len()), ("sensor.grid", -1, 0));
+        // and by this one, also with something a newer version added
+        let mut c = old.clone();
+        c.home.web.insert("grid".into(), WebConf { kind: "evcc".into(), url: "http://evcc.local:7070".into(), ..WebConf::default() });
+        c.home.web.insert("room".into(), WebConf { kind: "mqtt".into(), ..WebConf::default() });
+        let text = toml::to_string(&c).unwrap();
+        assert_eq!(toml::from_str::<GuiConf>(&text).unwrap(), c, "{text}");
+    }
+
+    #[test]
+    fn what_the_user_pays() {
+        let w = WebConf { kind: "address".into(), per_mwh: true, add: 0.05, tax: 24.0, ..Default::default() };
+        assert!((w.price(60.0) - 0.1364).abs() < 1e-9 && (w.price(-100.0) + 0.062).abs() < 1e-9);
+        assert_eq!(WebConf { kind: "address".into(), ..Default::default() }.price(7.2), 7.2);
+        assert_eq!(WebConf { add: f64::NAN, tax: -5.0, per_mwh: false, ..w.clone() }.price(7.2), 7.2);
+        // evcc has done all this itself
+        assert_eq!(WebConf { kind: "evcc".into(), ..w }.price(0.3), 0.3);
     }
 }

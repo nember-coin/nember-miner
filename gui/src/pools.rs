@@ -13,9 +13,10 @@
 //! pool size and luck change how even the payouts are, not the long-run average.
 //! A running miner only moves to a backup when its pool stops answering.
 
+use crate::guard;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -245,9 +246,20 @@ impl Net {
 
 /// Pools for "Choose for me", best first. `last` is the pool used before; `avoid` is one
 /// that stopped sending work. When nothing answers (no internet) the status is ignored,
-/// so the miner can start and keep trying.
+/// so the miner can start and keep trying. Never empty: when the web file or the explorer
+/// speaks against every pool, the built-in list holds, or nobody would mine without a word.
 pub fn ranked(kind: Kind, net: &Net, status: &dyn Fn(&str) -> Status, last: &str, avoid: Option<&str>) -> Vec<&'static Pool> {
-    let all: Vec<&'static Pool> = POOLS.iter().filter(|p| p.kind == kind && net.auto(p) && net.share(p).is_none_or(|s| s <= SHARE_LIMIT)).collect();
+    let pick = |ok: &dyn Fn(&Pool) -> bool| POOLS.iter().filter(|p| p.kind == kind && ok(p)).collect::<Vec<&'static Pool>>();
+    let mut all = pick(&|p| net.auto(p) && net.share(p).is_none_or(|s| s <= SHARE_LIMIT));
+    if all.is_empty() {
+        all = pick(&|p| net.auto(p));
+    }
+    if all.is_empty() {
+        all = pick(&|p| !net.off(p));
+    }
+    if all.is_empty() {
+        all = pick(&|p| p.auto);
+    }
     let mut v: Vec<&'static Pool> = all.iter().copied().filter(|p| status(p.id) != Status::Down && Some(p.id) != avoid).collect();
     if v.is_empty() {
         v = all;
@@ -283,7 +295,6 @@ pub fn plan(first: &'static Pool, ranked: &[&'static Pool], backups: bool) -> Ve
 const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 const CHECK_EVERY_MINING: Duration = Duration::from_secs(15 * 60);
 const NET_EVERY: Duration = Duration::from_secs(10 * 60);
-const NET_RETRY: Duration = Duration::from_secs(60);
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Asks the pool for a stratum subscription, as every miner does first. No address is
@@ -297,8 +308,16 @@ fn answers(host: &str) -> bool {
         if s.write_all(b"{\"id\":1,\"method\":\"mining.subscribe\",\"params\":[\"nember-miner-gui\"]}\n").is_err() {
             continue;
         }
-        let mut line = String::new();
-        if BufReader::new(s.take(16 * 1024)).read_line(&mut line).is_ok() && is_stratum(&line) {
+        // the whole answer in this time: one letter now and then must not hold the check
+        let (end, mut line, mut part) = (Instant::now() + TIMEOUT, Vec::new(), [0; 2048]);
+        while Instant::now() < end && line.len() < 16 * 1024 && !line.contains(&b'\n') {
+            match s.read(&mut part) {
+                Ok(n) if n > 0 => line.extend(&part[..n]),
+                _ => break,
+            }
+        }
+        let line = line.split(|b| *b == b'\n').next().unwrap_or_default();
+        if is_stratum(&String::from_utf8_lossy(line)) {
             return true;
         }
     }
@@ -336,10 +355,20 @@ impl Checker {
             let s = shared.clone();
             let repaint = repaint.clone();
             std::thread::spawn(move || {
+                // when each of the three is asked next, and how many times in a row it failed
+                let mut next = NET_PARTS.map(|_| (Instant::now(), 0));
                 loop {
-                    let ok = read_net(&s.net, gui_version);
+                    for (part, (due, failed)) in NET_PARTS.iter().zip(&mut next) {
+                        if *due > Instant::now() {
+                            continue;
+                        }
+                        let ok = read_part(&s.net, part, gui_version);
+                        *failed = if ok { 0 } else { *failed + 1 };
+                        *due = Instant::now() + if ok { guard::spread(NET_EVERY) } else { guard::again(*failed) };
+                    }
                     repaint();
-                    std::thread::sleep(if ok { NET_EVERY } else { NET_RETRY });
+                    let first = next.iter().map(|n| n.0).min().unwrap_or_else(Instant::now);
+                    std::thread::sleep(first.saturating_duration_since(Instant::now()).max(Duration::from_secs(1)));
                 }
             });
         }
@@ -397,19 +426,16 @@ impl Checker {
     }
 }
 
-/// True when the explorer answered. Old numbers stay when a question fails.
-fn read_net(net: &Mutex<Net>, gui_version: &str) -> bool {
+/// What one address on the web says is read into `Net` by this.
+type Reader = fn(&mut Net, &str) -> Option<()>;
+const NET_PARTS: [(&str, &str, Reader); 3] = [(EXPLORER_API, "status", Net::read_status), (EXPLORER_API, "network", Net::read_network), (OVERRIDES_URL, "", Net::read_overrides)];
+
+/// True when that address answered as it should. Old numbers stay when it did not, and
+/// without the file the built-in values hold.
+fn read_part(net: &Mutex<Net>, (base, what, read): &(&str, &str, Reader), gui_version: &str) -> bool {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).user_agent(format!("nember-miner-gui/{gui_version}")).build().into();
-    let get = |url: String| agent.get(url).call().ok()?.body_mut().with_config().limit(512 * 1024).read_to_string().ok();
-    let status = get(format!("{EXPLORER_API}status"));
-    let network = get(format!("{EXPLORER_API}network"));
-    let overrides = get(OVERRIDES_URL.to_string());
-    let mut n = net.lock().unwrap();
-    // The file may be missing: then the built-in values hold.
-    let _ = overrides.and_then(|j| n.read_overrides(&j));
-    let a = status.and_then(|j| n.read_status(&j)).is_some();
-    let b = network.and_then(|j| n.read_network(&j)).is_some();
-    a && b
+    let answer = agent.get(format!("{base}{what}")).call().ok().and_then(|mut a| a.body_mut().with_config().limit(512 * 1024).read_to_string().ok());
+    answer.is_some_and(|j| read(&mut net.lock().unwrap(), &j).is_some())
 }
 
 #[cfg(all(test, not(feature = "test-hooks")))]
@@ -477,6 +503,25 @@ mod tests {
         assert_eq!(ranked(Kind::Shared, &n, UP, "kobold", Some("kobold"))[0].id, "science");
         // no internet: everything looks dead, still offer something
         assert_eq!(ranked(Kind::Shared, &n, &|_| Status::Down, "", None)[0].id, "kobold");
+    }
+
+    #[test]
+    fn there_is_always_a_pool() {
+        // the largest pools have it all: still one of them
+        let everywhere = |s: f64| POOLS.iter().map(|p| (p.tag.to_string(), s)).collect::<HashMap<_, _>>();
+        let big = Net { tags: vec![everywhere(90.0)], payees: vec![POOLS.iter().map(|p| (p.payee.to_string(), 90.0)).collect()], ..Net::default() };
+        // the web file closes every pool, or takes each one out of the choice
+        let file = |what: &str| {
+            let mut n = Net::default();
+            let all: Vec<_> = POOLS.iter().map(|p| format!(r#""{}":{{{what}}}"#, p.id)).collect();
+            n.read_overrides(&format!(r#"{{"pools":{{{}}}}}"#, all.join(","))).unwrap();
+            n
+        };
+        for n in [big, file(r#""off":true"#), file(r#""auto":false"#)] {
+            for kind in [Kind::Shared, Kind::Solo] {
+                assert!(!ranked(kind, &n, UP, "", None).is_empty());
+            }
+        }
     }
 
     #[test]

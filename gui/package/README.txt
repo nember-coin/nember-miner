@@ -20,6 +20,16 @@ Updating: unpack the new version into a new folder and open
 Only download from https://github.com/nember-coin and compare the SHA256
 listed on the release page. The launcher never downloads anything itself.
 
+What goes online:
+  The pool sees your Nember address, the computer name you entered, your IP
+  address and when the card mines. To see which pools answer, the launcher
+  also contacts other pools in its list; they see your IP address.
+  nember.org (new version?) and explorer.nember.org (numbers of the network,
+  and with the Nember solo pool the blocks of your address) see your IP
+  address and the launcher's version.
+  Readings of your home, if you use them, are not sent to us or to a pool.
+  They are asked for only at the addresses you entered.
+
 Guide:  https://nember.org/docs/mining/
 Help:   #mining-help on the Nember Discord (link in the launcher's Help)
 
@@ -29,3 +39,9 @@ Open source. The launcher (Nember Miner GUI.exe) is MIT licensed,
 Copyright (c) 2026 Nember developers. The miner (nember-miner.exe) is
 GPL-3.0 (LICENSE) with ethash under Apache-2.0 (LICENSE-ethash.txt).
 Libraries inside the launcher: THIRD-PARTY-LICENSES.txt.
+You may change and share it under these licenses. Please give a changed
+version a name of its own. The signature on a release confirms only the files
+that the Nember project published, not changed copies.
+
+Nember is an independent project, not affiliated with or endorsed by
+Home Assistant or evcc.
